@@ -1,0 +1,8 @@
+# Who may do what on the Canopy broker  ->  /etc/mosquitto/canopy.acl
+# (add_gateway.sh appends one block per gateway)
+
+# The Canopy server only reads reports.
+user canopy-server
+topic read sylvaecho/#
+
+# Gateways only publish reports and their own status, never read.

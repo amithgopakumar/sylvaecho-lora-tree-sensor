@@ -4,13 +4,13 @@
  * Listens continuously on the node's LoRa P2P channel, decodes each report and
  * forwards it as JSON to:
  *   - USB serial (always, one line per packet)
- *   - MQTT  sylvaecho/<node>/<type>   (if MQTT_HOST is set)
- *   - HTTP POST                       (if HTTP_URL is set)
+ *   - MQTT topic sylvaecho/<node>/<type> (if MQTT_HOST is set). MQTT is the one
+ *     uplink: a broker on the PC for local tests, or the cloud server's broker
+ *     over TLS (MQTT_TLS 1, port 8883, user name and password).
  *
  * Radio settings must match Firmware/src/config.h on the node.
  */
 #include <Arduino.h>
-#include <HTTPClient.h>
 #include <PubSubClient.h>
 #include <RadioLib.h>
 #include <SPI.h>
@@ -23,6 +23,13 @@
 #else
 #warning "src/secrets.h missing: using secrets.example.h (serial output only)"
 #include "secrets.example.h"
+#endif
+
+#ifndef MQTT_TLS
+#define MQTT_TLS 0
+#endif
+#if MQTT_TLS
+#include <WiFiClientSecure.h>
 #endif
 
 /* ---- radio: same channel as the node (IN865 example) ---- */
@@ -42,7 +49,11 @@ static const int PIN_LED = LED_BUILTIN;      /* XIAO user LED, active low */
 static SX1262 radio = new Module(PIN_NSS, PIN_DIO1, PIN_RST, PIN_BUSY);
 static volatile bool rx_flag;
 
-static WiFiClient wifi_client;
+#if MQTT_TLS
+static WiFiClientSecure wifi_client;   /* encrypted, and checks the broker's certificate */
+#else
+static WiFiClient wifi_client;         /* plain MQTT: local network tests only */
+#endif
 static PubSubClient mqtt(wifi_client);
 
 /* Duplicate filter: the node may repeat alerts; keep the last seq per node. */
@@ -103,12 +114,14 @@ static void mqtt_service(void)
 	if (!mqtt.connected() && millis() - last_try > 5000) {
 		last_try = millis();
 		String id = "sylvaecho-gw-" + String((uint32_t)ESP.getEfuseMac(), HEX);
-		bool ok = strlen(MQTT_USER) ? mqtt.connect(id.c_str(), MQTT_USER, MQTT_PASS)
-					    : mqtt.connect(id.c_str());
+		/* Last will: the broker marks the gateway offline if the link drops. */
+		bool ok = mqtt.connect(id.c_str(), strlen(MQTT_USER) ? MQTT_USER : nullptr,
+				       strlen(MQTT_USER) ? MQTT_PASS : nullptr,
+				       "sylvaecho/gateway/status", 1, true, "offline");
 
 		Serial.printf("# mqtt: %s %s\n", MQTT_HOST, ok ? "connected" : "failed");
 		if (ok) {
-			mqtt.publish("sylvaecho/gateway/status", "online");
+			mqtt.publish("sylvaecho/gateway/status", "online", true);
 		}
 	}
 	mqtt.loop();
@@ -125,23 +138,6 @@ static void forward(const Report &r, const char *json, size_t len)
 		snprintf(topic, sizeof(topic), "sylvaecho/%u/%s", r.node_id, msg_type_name(r.type));
 		if (!mqtt.publish(topic, (const uint8_t *)json, len, false)) {
 			Serial.println("# mqtt: publish failed");
-		}
-	}
-	if (strlen(HTTP_URL)) {
-		HTTPClient http;
-
-		http.setTimeout(4000);
-		if (http.begin(HTTP_URL)) {
-			http.addHeader("Content-Type", "application/json");
-			if (strlen(HTTP_TOKEN)) {
-				http.addHeader("Authorization", String("Bearer ") + HTTP_TOKEN);
-			}
-			int code = http.POST((uint8_t *)json, len);
-
-			if (code < 200 || code >= 300) {
-				Serial.printf("# http: POST returned %d\n", code);
-			}
-			http.end();
 		}
 	}
 }
@@ -229,6 +225,12 @@ void setup(void)
 	radio_begin();
 	wifi_begin();
 	if (strlen(MQTT_HOST)) {
+#if MQTT_TLS
+		if (strlen(MQTT_CA_PEM) == 0) {
+			Serial.println("# mqtt: MQTT_TLS is on but MQTT_CA_PEM is empty, see secrets.example.h");
+		}
+		wifi_client.setCACert(MQTT_CA_PEM);
+#endif
 		mqtt.setServer(MQTT_HOST, MQTT_PORT);
 		mqtt.setBufferSize(1280);
 	}

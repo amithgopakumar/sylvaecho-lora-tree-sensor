@@ -1,0 +1,6 @@
+[Unit]
+Description=Copy the Canopy TLS certificate to Mosquitto
+
+[Service]
+Type=oneshot
+ExecStart=/opt/canopy/Dashboard/deploy/sync_mqtt_cert.sh

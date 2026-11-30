@@ -1,10 +1,15 @@
 """
 SylvaEcho dashboard backend (FastAPI + SQLite).
 
-Reports arrive as the gateway's JSON (Gateway/src/decode.cpp, report_to_json):
-  - HTTP POST /api/ingest            (Arduino gateway, HTTP_URL)
-  - MQTT sylvaecho/+/+               (either gateway; set MQTT_HOST)
-  - DEMO=1                           built-in simulator, marked "demo": true
+Reports arrive one way: MQTT. Each gateway publishes the decoded packet as JSON
+(Gateway/src/decode.cpp, report_to_json) to sylvaecho/<node>/<type> on a broker,
+and this server subscribes to sylvaecho/+/+ (set MQTT_HOST).
+  - Local test:  a broker on the same PC, MQTT_HOST=localhost
+  - Cloud:       the broker on the server (Dashboard/deploy). Gateways connect to it
+                 over TLS on port 8883 with their own user name and password; this
+                 server connects on localhost with MQTT_USER / MQTT_PASS.
+  - DEMO=1       built-in simulator, marked "demo": true (no broker needed);
+                 tools/fake_gateway.py publishes the same simulated packets over MQTT.
 
 Security
   - Signed reports: the gateway forwards the raw packet ("raw" hex). For every
@@ -13,12 +18,12 @@ Security
     packets (protocol.py). Rejections go to /api/security, the live socket and
     the phone.
   - Phone alerts through ntfy (alerts.py, NTFY_URL).
-  - DASH_PASSWORD protects the dashboard API and live socket; INGEST_TOKEN
-    protects /api/ingest. Serve over HTTPS with the Caddyfile in Dashboard/.
+  - DASH_PASSWORD protects the dashboard API and live socket. Serve over HTTPS
+    with Dashboard/Caddyfile (Dashboard/deploy sets up the whole cloud server).
 
 The browser gets the current state from the REST API and live updates over /ws.
 
-Run:  uvicorn app:app --port 8000          (add DEMO=1 to simulate three trees)
+Run:  MQTT_HOST=localhost uvicorn app:app --port 8000   (or DEMO=1 to simulate three trees)
 """
 from __future__ import annotations
 
@@ -45,9 +50,12 @@ import alerts
 import protocol
 
 DB_PATH = Path(os.getenv("DB_PATH", Path(__file__).with_name("sylvaecho.db")))
-INGEST_TOKEN = os.getenv("INGEST_TOKEN", "")
 MQTT_HOST = os.getenv("MQTT_HOST", "")
 MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
+MQTT_USER = os.getenv("MQTT_USER", "")
+MQTT_PASS = os.getenv("MQTT_PASS", "")
+MQTT_TLS = os.getenv("MQTT_TLS", "0") == "1"      # only when the broker is on another machine
+MQTT_CA = os.getenv("MQTT_CA", "")                # CA file for MQTT_TLS (empty: system CAs)
 DEMO = os.getenv("DEMO", "0") == "1"
 KEYS_PATH = Path(os.getenv("KEYS_PATH", Path(__file__).with_name("keys.json")))
 DASH_PASSWORD = os.getenv("DASH_PASSWORD", "")
@@ -375,13 +383,32 @@ def accept(report: dict[str, Any], ts: float | None = None) -> dict[str, Any] | 
     return saved
 
 
-# ------------------------------------------------------------------ MQTT (optional)
+# ------------------------------------------------------------------ MQTT: the one uplink
+MQTT_STATE: dict[str, Any] = {"connected": False, "gateways": {}}
+
+
 def start_mqtt() -> None:
     if not MQTT_HOST:
         return
-    import paho.mqtt.client as mqtt  # optional dependency
+    import paho.mqtt.client as mqtt
+
+    def on_connect(c, _u, _flags, reason, _props=None):
+        MQTT_STATE["connected"] = not reason.is_failure
+        if reason.is_failure:
+            print(f"mqtt: connect refused: {reason}")
+            return
+        c.subscribe("sylvaecho/+/+")
+        print(f"mqtt: subscribed to sylvaecho/+/+ on {MQTT_HOST}:{MQTT_PORT}")
+
+    def on_disconnect(*_a):
+        MQTT_STATE["connected"] = False
 
     def on_message(_c, _u, msg):
+        parts = msg.topic.split("/")
+        if parts[1] == "gateway":          # sylvaecho/gateway/status (online/offline) and /stats
+            if parts[2] == "status":
+                MQTT_STATE["gateways"]["gateway"] = {"status": msg.payload.decode(errors="replace"), "ts": time.time()}
+            return
         try:
             accept(json.loads(msg.payload))
         except Rejected:
@@ -389,12 +416,15 @@ def start_mqtt() -> None:
         except (ValueError, KeyError) as e:
             print(f"mqtt: skipped {msg.topic}: {e}")
 
-    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
-    client.on_connect = lambda c, *_: c.subscribe("sylvaecho/+/+")
-    client.on_message = on_message
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"canopy-server-{secrets.token_hex(3)}")
+    if MQTT_USER:
+        client.username_pw_set(MQTT_USER, MQTT_PASS)
+    if MQTT_TLS:
+        client.tls_set(ca_certs=MQTT_CA or None)
+    client.on_connect, client.on_disconnect, client.on_message = on_connect, on_disconnect, on_message
+    client.reconnect_delay_set(1, 30)
     client.connect_async(MQTT_HOST, MQTT_PORT)
     client.loop_start()
-    print(f"mqtt: subscribed to sylvaecho/+/+ on {MQTT_HOST}:{MQTT_PORT}")
 
 
 # ------------------------------------------------------------------ demo simulator
@@ -529,6 +559,7 @@ async def lifespan(_app: FastAPI):
     if DEMO:
         threading.Thread(target=Sim().run, daemon=True).start()
         print("demo: simulating 3 trees (DEMO=1), packets signed with public demo keys")
+    print(f"uplink: MQTT {MQTT_HOST + ':' + str(MQTT_PORT) + (' (TLS)' if MQTT_TLS else '') if MQTT_HOST else 'off (set MQTT_HOST)'}")
     print(f"auth: {len(KEYS)} node key(s) loaded from {KEYS_PATH.name}")
     print(f"login: {'password required' if DASH_PASSWORD else 'OFF (set DASH_PASSWORD)'}; "
           f"phone alerts: {'ntfy on' if alerts.enabled() else 'off (set NTFY_URL)'}")
@@ -572,19 +603,6 @@ def logout(authorization: str | None = Header(default=None)):
     return {"ok": True}
 
 
-@app.post("/api/ingest")
-async def ingest(report: dict[str, Any], authorization: str | None = Header(default=None)):
-    if INGEST_TOKEN and not hmac.compare_digest((authorization or "").encode(), f"Bearer {INGEST_TOKEN}".encode()):
-        raise HTTPException(401, "bad token")
-    try:
-        saved = await asyncio.to_thread(accept, report)
-    except Rejected as rej:
-        raise HTTPException(rej.status, {"stored": False, "reason": rej.reason, "detail": rej.detail})
-    except ValueError as e:
-        raise HTTPException(422, str(e))
-    return {"stored": saved is not None, "verified": bool(saved and saved.get("verified"))}
-
-
 @app.get("/api/security", dependencies=[Depends(require_user)])
 def security(limit: int = 30):
     with DB_LOCK:
@@ -605,6 +623,9 @@ def nodes():
         # Length of one day in seconds: the demo compresses 24 h into 12 min.
         "day_s": Sim.DAY_S if DEMO else 86400,
         "settings": get_settings(),
+        # The one uplink: is this server connected to its MQTT broker, and what did the gateway last say?
+        "uplink": {"mqtt": MQTT_STATE["connected"] if MQTT_HOST else None,
+                   "gateway": MQTT_STATE["gateways"].get("gateway")},
     }
 
 

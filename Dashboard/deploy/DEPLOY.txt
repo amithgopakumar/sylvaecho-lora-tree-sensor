@@ -1,0 +1,56 @@
+SylvaEcho Canopy: from a laptop test to a cloud server
+=====================================================
+
+How reports travel (one uplink, MQTT)
+
+  tree node --LoRa--> gateway --MQTT over Wi-Fi--> broker --> Canopy server --WebSocket--> browsers
+                                (TLS, port 8883)  (Mosquitto)  (FastAPI+SQLite)        (laptop, phone)
+
+Every report is signed by the node (HMAC-SHA256 + counter); the server rejects
+unsigned, forged and replayed packets whatever path they take.
+
+
+1. Test on a laptop (now)
+
+  brew install mosquitto            (or apt install mosquitto)
+  mosquitto -p 1883                 (plain, local network only)
+
+  cd Dashboard/backend
+  .venv/bin/python tools/fake_gateway.py --print-demo-keys > /tmp/demo_keys.json
+  MQTT_HOST=localhost KEYS_PATH=/tmp/demo_keys.json .venv/bin/uvicorn app:app --port 8000
+  .venv/bin/python tools/fake_gateway.py --host localhost        (stand-in gateway)
+  cd ../frontend && npm run dev                                  (http://localhost:3000)
+
+  A real gateway: secrets.h with MQTT_HOST "<laptop IP>", MQTT_PORT 1883, MQTT_TLS 0.
+  (DEMO=1 instead runs the simulator inside the server, no broker needed.)
+
+
+2. Move to a cloud server (next)
+
+  Any small Ubuntu 24.04 server works (1 vCPU, 1 GB RAM).
+  a. Point a domain at it (A record) and open ports 80, 443, 8883.
+  b. sudo SITE=canopy.example.org sh Dashboard/deploy/setup_server.sh
+     -> Mosquitto, Caddy (HTTPS from Let's Encrypt), the server and the dashboard as
+        services; prints the dashboard password.
+  c. sudo /opt/canopy/Dashboard/deploy/add_gateway.sh gw-home
+     -> prints the gateway's MQTT login.
+  d. Gateway secrets.h: MQTT_HOST "canopy.example.org", MQTT_PORT 8883, MQTT_TLS 1,
+     MQTT_USER / MQTT_PASS from step c, MQTT_CA_PEM = ISRG Root X1 (see secrets.example.h).
+  e. Each node's signing key into /etc/canopy/keys.json, then
+     sudo systemctl restart canopy-backend.
+
+  Open https://canopy.example.org from anywhere and sign in.
+
+What is protected
+  - Broker: no anonymous access; each gateway has its own login and may only publish;
+    the server may only read; internet traffic is TLS only (the plain port listens on
+    127.0.0.1 for the server process).
+  - Dashboard: HTTPS, password login (DASH_PASSWORD).
+  - Data: signed by the node, so even a gateway or broker cannot forge a report.
+
+Status (30 Nov 2026)
+  - Tested on a laptop: Mosquitto with this broker config (passwords, ACL, TLS on 8883
+    with a test certificate), the server, fake_gateway.py and attack_test.py over MQTT.
+  - Not yet run on a real cloud server; setup_server.sh is written for Ubuntu 24.04.
+  - Gateway_zephyr speaks plain MQTT only so far: use it with a local broker; the Arduino
+    gateway (Gateway/) has TLS for the cloud broker.

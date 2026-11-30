@@ -112,6 +112,7 @@ export default function Dashboard() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [dayS, setDayS] = useState(86400);
   const [demo, setDemo] = useState(false);
+  const [broker, setBroker] = useState<boolean | null>(null); /* server connected to its MQTT broker? null = MQTT off */
   const [online, setOnline] = useState<boolean | null>(null);
   const [now, setNow] = useState(() => Date.now() / 1000);
   const [authState, setAuthState] = useState<"checking" | "login" | "ok">("checking");
@@ -161,9 +162,10 @@ export default function Dashboard() {
   /* --------------------------------------------------------- loading */
   const loadNodes = useCallback(async () => {
     try {
-      const d = await getJSON<{ nodes: NodeSummary[]; demo: boolean; day_s: number; settings: Settings; server_time: number }>("/api/nodes");
+      const d = await getJSON<{ nodes: NodeSummary[]; demo: boolean; day_s: number; settings: Settings; server_time: number; uplink?: { mqtt: boolean | null } }>("/api/nodes");
       setNodes(d.nodes);
       setDemo(d.demo);
+      setBroker(d.uplink?.mqtt ?? null);
       setDayS(d.day_s);
       setSettings(d.settings);
       setOnline(true);
@@ -505,8 +507,8 @@ export default function Dashboard() {
       <div id="stage" style={authState === "ok" ? undefined : { visibility: "hidden" }}>
         <div id="ui" ref={uiRef}>
           <div className="brand"><i><Ic.Leaf /></i><div>SylvaEcho<small>Canopy · forest guardian</small></div></div>
-          <div className={`mode glass ${online ? "" : "off"}`}>
-            <span className="dot" />{online === false ? "Backend offline" : demo ? "Demo data" : "Live gateway"}
+          <div className={`mode glass ${online && broker !== false ? "" : "off"}`}>
+            <span className="dot" />{online === false ? "Backend offline" : demo ? "Demo data" : broker === false ? "MQTT broker offline" : "Live · MQTT"}
             {authRequired && <button className="signout" onClick={async () => { await logout(); setAuthState("login"); }}>Sign out</button>}
           </div>
 
@@ -710,7 +712,7 @@ export default function Dashboard() {
             </div>
           </section>
 
-          {online === false && <div className="banner">Start the backend: <code>cd Dashboard/backend &amp;&amp; DEMO=1 .venv/bin/uvicorn app:app</code></div>}
+          {online === false && <div className="banner">Start the backend: <code>cd Dashboard/backend &amp;&amp; MQTT_HOST=localhost .venv/bin/uvicorn app:app</code> (or <code>DEMO=1</code> for simulated trees)</div>}
         </div>
       </div>
 

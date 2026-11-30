@@ -6,9 +6,9 @@
 #                (real certificate from Let's Encrypt: the domain must point here, ports 80 and 443 open)
 #
 # Build the front end with NEXT_PUBLIC_API=same-origin so it calls /api and /ws on this address,
-# and start the backend with DASH_PASSWORD set. The gateway can keep posting to the backend on the
-# local network (http://<pc>:8000/api/ingest with INGEST_TOKEN): every report is signed by the node,
-# so it cannot be altered on the way.
+# and start the backend with DASH_PASSWORD set. Reports do not come through here: gateways publish
+# over MQTT to the broker on port 8883 (TLS), and the backend reads them from the local broker.
+# Dashboard/deploy/setup_server.sh sets all of this up on a cloud server.
 
 {$SITE:localhost} {
 	encode gzip

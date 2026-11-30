@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily copy of the Canopy TLS certificate to Mosquitto
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1d
+
+[Install]
+WantedBy=timers.target
