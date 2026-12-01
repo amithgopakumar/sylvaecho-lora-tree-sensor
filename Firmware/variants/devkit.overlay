@@ -1,0 +1,125 @@
+/*
+ * SylvaEcho dev kit: XIAO nRF52840 Sense + Wio-SX1262 for XIAO (kit 102010710),
+ * plugged into the Seeed XIAO Expansion Board, with off-the-shelf modules.
+ * Board target: xiao_ble/nrf52840/sense.  Build with -DHW=devkit.
+ *
+ * Wio-SX1262 on the XIAO headers (Meshtastic seeed_xiao_nrf52840_kit pin map):
+ *   D1 DIO1   D2 RESET   D3 BUSY   D4 NSS   D5 RXEN   D8 SCK   D9 MISO   D10 MOSI
+ *   DIO2 drives the TX side of the RF switch, TCXO on DIO3 at 1.8 V.
+ *
+ * That leaves D0, D6 and D7 free:
+ *   D0 / A0 (P0.02, AIN0)  MAX4466 OUT  (or the soil sensor, see Kconfig SYLVAECHO_A0)
+ *   D6 (P1.11)             BME680 SDA   (the default UART on D6/D7 is switched off)
+ *   D7 (P1.12)             BME680 SCL
+ *
+ * On the Sense board itself: LSM6DS3TR-C IMU (tilt, trunk vibration) on the
+ * internal I2C bus, MSM261 PDM mic (used when A0 reads the soil sensor).
+ *
+ * Expansion board parts share the radio pins (OLED/RTC I2C on D4/D5, button
+ * on D1, buzzer on A3/D3, SD card CS on D2). Leave the SD slot empty and do
+ * not press the expansion-board button; the buzzer may tick while the radio
+ * works.
+ */
+
+#include <zephyr/dt-bindings/adc/nrf-saadc.h>
+#include <zephyr/dt-bindings/lora/sx126x.h>
+
+/* The board defines the mic power switch (P1.10) as a regulator; audio.c
+ * switches the pin itself, so drop the regulator node. */
+/delete-node/ &{/msm261d3526hicpm-c-en};
+
+/ {
+	zephyr,user {
+		led-gpios = <&gpio0 6 GPIO_ACTIVE_LOW>;          /* blue LED */
+		mic-en-gpios = <&gpio1 10 GPIO_ACTIVE_HIGH>;     /* onboard PDM mic power */
+		io-channels = <&adc 0>;                          /* A0 */
+	};
+
+	aliases {
+		lora0 = &lora0;
+		imu0 = &lsm6ds3tr_c;
+		env0 = &env77;
+		dmic0 = &pdm0;
+	};
+};
+
+/* D6/D7 carry the BME680, so the default UART on those pins is off.
+ * The console is the USB serial port (CDC ACM). */
+&uart0 {
+	status = "disabled";
+};
+
+&pinctrl {
+	i2c1_devkit: i2c1_devkit {
+		group1 {
+			psels = <NRF_PSEL(TWIM_SDA, 1, 11)>,
+				<NRF_PSEL(TWIM_SCL, 1, 12)>;
+		};
+	};
+
+	i2c1_devkit_sleep: i2c1_devkit_sleep {
+		group1 {
+			psels = <NRF_PSEL(TWIM_SDA, 1, 11)>,
+				<NRF_PSEL(TWIM_SCL, 1, 12)>;
+			low-power-enable;
+		};
+	};
+};
+
+/* External I2C moved from D4/D5 (radio NSS/RXEN here) to D6/D7. */
+&xiao_i2c {
+	status = "okay";
+	pinctrl-0 = <&i2c1_devkit>;
+	pinctrl-1 = <&i2c1_devkit_sleep>;
+	pinctrl-names = "default", "sleep";
+	clock-frequency = <I2C_BITRATE_STANDARD>;
+
+	/* BME680 modules ship at 0x77 (SDO pulled up) or 0x76 (SDO to GND).
+	 * Both are listed; main.c uses whichever answers. */
+	env77: bme680@77 {
+		compatible = "bosch,bme680";
+		reg = <0x77>;
+	};
+
+	env76: bme680@76 {
+		compatible = "bosch,bme680";
+		reg = <0x76>;
+	};
+};
+
+&xiao_spi {
+	status = "okay";
+	cs-gpios = <&xiao_d 4 GPIO_ACTIVE_LOW>;
+
+	lora0: lora@0 {
+		compatible = "semtech,sx1262";
+		reg = <0>;
+		spi-max-frequency = <8000000>;
+		reset-gpios = <&xiao_d 2 GPIO_ACTIVE_LOW>;
+		busy-gpios = <&xiao_d 3 GPIO_ACTIVE_HIGH>;
+		dio1-gpios = <&xiao_d 1 GPIO_ACTIVE_HIGH>;
+		rx-enable-gpios = <&xiao_d 5 GPIO_ACTIVE_HIGH>;
+		dio2-tx-enable;
+		dio3-tcxo-voltage = <SX126X_DIO3_TCXO_1V8>;
+		tcxo-power-startup-delay-ms = <5>;
+	};
+};
+
+/* A0: 0-3.6 V range (gain 1/6, 0.6 V internal reference), 12 bit. */
+&adc {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	channel@0 {
+		reg = <0>;
+		zephyr,gain = "ADC_GAIN_1_6";
+		zephyr,reference = "ADC_REF_INTERNAL";
+		zephyr,acquisition-time = <ADC_ACQ_TIME(ADC_ACQ_TIME_MICROSECONDS, 10)>;
+		zephyr,input-positive = <NRF_SAADC_AIN0>;
+		zephyr,resolution = <12>;
+	};
+};
+
+&pdm0 {
+	status = "okay";
+};

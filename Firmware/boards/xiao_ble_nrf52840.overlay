@@ -38,9 +38,10 @@
 	status = "okay";
 	clock-frequency = <I2C_BITRATE_STANDARD>;
 
-	/* TCA9534 is register-compatible with PCA9534. */
+	/* TCA9534 has the same register map as the TCA9554 (which only adds
+	 * input pull-ups); Zephyr has no TCA9534/PCA9534 binding. */
 	exp: gpio@20 {
-		compatible = "nxp,pca9534";
+		compatible = "ti,tca9554";
 		reg = <0x20>;
 		gpio-controller;
 		#gpio-cells = <2>;

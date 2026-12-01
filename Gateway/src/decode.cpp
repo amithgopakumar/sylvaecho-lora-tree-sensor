@@ -113,7 +113,7 @@ size_t report_to_json(const Report &r, int rssi, float snr, char *out, size_t ca
 	Out o{out, cap, 0, false};
 
 	o.add("{\"node\":%u,\"seq\":%u,\"type\":\"%s\"", r.node_id, r.seq, msg_type_name(r.type));
-	o.add(",\"rssi\":%d,\"snr\":%.1f", rssi, snr);
+	o.add(",\"rssi\":%d,\"snr\":%.1f", rssi, (double)snr);
 	o.add(",\"flags\":{\"charge_temp\":%s,\"sensor_fault\":%s}",
 	      (r.flags & 0x01) ? "true" : "false", (r.flags & 0x02) ? "true" : "false");
 	o.add(",\"buzz\":%u,\"bird\":%u,\"saw\":%u", r.buzz_index, r.bird_score, r.saw_score);

@@ -2,7 +2,7 @@
 #define SYLVAECHO_CONFIG_H
 
 /* Schedule */
-#define BIO_INTERVAL_S          (30 * 60)  /* biodiversity window every 30 min */
+#define BIO_INTERVAL_S          CONFIG_SYLVAECHO_REPORT_INTERVAL_S /* 30 min; 1 min on the dev kit */
 #define BIO_LISTEN_S            10         /* seconds of audio per window */
 #define LOGGING_CHECK_CLIPS     3          /* 1 s clips checked after a wake */
 #define LOGGING_CLIPS_NEEDED    2          /* clips that must look like a chainsaw */

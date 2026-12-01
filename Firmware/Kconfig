@@ -9,6 +9,59 @@ config SYLVAECHO_AUTH_KEY
 	  dashboard server (Dashboard/backend/keys.json). Empty = reports are
 	  sent unsigned.
 
+config SYLVAECHO_REPORT_INTERVAL_S
+	int "Seconds between scheduled reports (biodiversity window)"
+	default 1800
+
+config SYLVAECHO_DEVKIT
+	bool "Dev-kit hardware (XIAO nRF52840 Sense + Wio-SX1262 + modules)"
+	help
+	  Set by variants/devkit.conf when building with -DHW=devkit. The node
+	  has no WAKE_N line, so the trunk-vibration check is polled from the
+	  Sense board's IMU instead.
+
+if SYLVAECHO_DEVKIT
+
+choice SYLVAECHO_A0
+	prompt "What the dev kit reads on A0"
+	default SYLVAECHO_A0_MIC
+
+config SYLVAECHO_A0_MIC
+	bool "MAX4466 analog microphone"
+	help
+	  Audio for the bird, pollinator and chainsaw scores is sampled from
+	  A0 at about 16 kHz.
+
+config SYLVAECHO_A0_SOIL
+	bool "Capacitive soil moisture sensor v2.0"
+	help
+	  A0 reads the soil sensor; audio comes from the Sense board's
+	  onboard PDM microphone. Soil moisture travels in the SC-1 block of
+	  the report (other SC-1 fields are left empty).
+
+endchoice
+
+config SYLVAECHO_SOIL_DRY_MV
+	int "Soil sensor output in dry air, mV"
+	depends on SYLVAECHO_A0_SOIL
+	default 2500
+	help
+	  Read the logged millivolts with the probe in air and set this.
+
+config SYLVAECHO_SOIL_WET_MV
+	int "Soil sensor output in water, mV"
+	depends on SYLVAECHO_A0_SOIL
+	default 1100
+	help
+	  Read the logged millivolts with the probe in a glass of water
+	  (up to the line) and set this.
+
+config SYLVAECHO_WAKE_POLL_MS
+	int "How often the IMU is checked for trunk vibration, ms"
+	default 2000
+
+endif
+
 endmenu
 
 source "Kconfig.zephyr"

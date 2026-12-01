@@ -53,7 +53,7 @@ enum : uint8_t {
 };
 
 static const int16_t TEMP_INVALID = (int16_t)0x8000;
-static const float RAIN_MM_PER_TIP = 0.2f;
+static const double RAIN_MM_PER_TIP = 0.2;
 
 /* Returns false for a packet that is not a SylvaEcho report. */
 bool decode_report(const uint8_t *p, size_t len, Report *r);

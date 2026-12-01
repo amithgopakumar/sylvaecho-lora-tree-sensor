@@ -16,6 +16,7 @@
 
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
+#include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/lora.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/net/dhcpv4.h>
@@ -29,6 +30,28 @@
 #include "decode.h"
 
 LOG_MODULE_REGISTER(gateway, LOG_LEVEL_INF);
+
+/* ---------------------------------------------------------------- LED */
+
+/* The XIAO's orange user LED (GPIO21) flashes once for every node report. */
+static const struct gpio_dt_spec led = GPIO_DT_SPEC_GET_OR(DT_ALIAS(led0), gpios, {0});
+static int64_t led_off_at;
+
+static void led_flash(void)
+{
+	if (led.port) {
+		gpio_pin_set_dt(&led, 1);
+		led_off_at = k_uptime_get() + 80;
+	}
+}
+
+static void led_service(void)
+{
+	if (led_off_at && k_uptime_get() >= led_off_at) {
+		gpio_pin_set_dt(&led, 0);
+		led_off_at = 0;
+	}
+}
 
 /* --------------------------------------------------------------- LoRa */
 
@@ -373,6 +396,7 @@ static void handle(const struct rx_packet *p)
 		return;
 	}
 	printk("%s\n", json);
+	led_flash();
 
 	char topic[48];
 
@@ -383,6 +407,9 @@ static void handle(const struct rx_packet *p)
 int main(void)
 {
 	printk("# SylvaEcho gateway (Zephyr %s)\n", KERNEL_VERSION_STRING);
+	if (led.port && gpio_is_ready_dt(&led)) {
+		gpio_pin_configure_dt(&led, GPIO_OUTPUT_INACTIVE);
+	}
 
 	if (lora_start() != 0) {
 		return 0;
@@ -399,6 +426,7 @@ int main(void)
 		}
 		wifi_service();
 		mqtt_service();
+		led_service();
 
 		if (k_uptime_get() >= next_stats) {
 			char s[160];

@@ -25,28 +25,50 @@
 #include "payload.h"
 #include "sc1.h"
 #include "sc1_regs.h"
+#ifdef CONFIG_SYLVAECHO_A0_SOIL
+#include "soil.h"
+#endif
 
 LOG_MODULE_REGISTER(sylvaecho, LOG_LEVEL_INF);
 
 #define USER DT_PATH(zephyr_user)
 
-static const struct gpio_dt_spec wake = GPIO_DT_SPEC_GET(USER, wake_gpios);
+/* The carrier board has a WAKE_N line and a TCA9534 expander; the dev kit has
+ * neither and polls the IMU for trunk vibration instead. */
+#define HAS_WAKE_LINE DT_NODE_HAS_PROP(USER, wake_gpios)
+
 static const struct gpio_dt_spec led = GPIO_DT_SPEC_GET(USER, led_gpios);
-static const struct device *const exp = DEVICE_DT_GET(DT_NODELABEL(exp));
+#if DT_NODE_EXISTS(DT_NODELABEL(exp))
+static const struct device *const expander = DEVICE_DT_GET(DT_NODELABEL(exp));
+#endif
 
 static const struct device *const lora = DEVICE_DT_GET(DT_ALIAS(lora0));
 static const struct device *const imu = DEVICE_DT_GET(DT_ALIAS(imu0));
-static const struct device *const env = DEVICE_DT_GET(DT_ALIAS(env0));
+static const struct device *env = DEVICE_DT_GET(DT_ALIAS(env0));
+#if DT_NODE_EXISTS(DT_NODELABEL(env76))
+/* Dev kit: BME680 modules come at 0x77 or 0x76; use whichever answered. */
+static const struct device *const env_alt = DEVICE_DT_GET(DT_NODELABEL(env76));
+#endif
 
 static K_SEM_DEFINE(wake_sem, 0, 1);
-static struct gpio_callback wake_cb;
 static uint16_t seq;
 static float base_pitch, base_roll;
+
+#if HAS_WAKE_LINE
+static const struct gpio_dt_spec wake = GPIO_DT_SPEC_GET(USER, wake_gpios);
+static struct gpio_callback wake_cb;
 
 static void on_wake(const struct device *dev, struct gpio_callback *cb, uint32_t pins)
 {
 	k_sem_give(&wake_sem);
 }
+#else
+static void on_poll(struct k_timer *t)
+{
+	k_sem_give(&wake_sem);
+}
+static K_TIMER_DEFINE(poll_timer, on_poll, NULL);
+#endif
 
 /* ---------------------------------------------------------------- LoRa */
 
@@ -66,7 +88,13 @@ static int radio_send(const struct report *r, int8_t dbm)
 	int err = lora_config(lora, &c);
 
 	if (err == 0) {
+		if (IS_ENABLED(CONFIG_SYLVAECHO_DEVKIT)) {
+			gpio_pin_set_dt(&led, 1);
+		}
 		err = lora_send(lora, buf, len);
+		if (IS_ENABLED(CONFIG_SYLVAECHO_DEVKIT)) {
+			gpio_pin_set_dt(&led, 0);
+		}
 	}
 	LOG_INF("tx type %u seq %u len %u err %d", r->type, r->seq, len, err);
 	return err;
@@ -180,6 +208,26 @@ static void attach_sc1(struct report *r)
 	}
 }
 
+/* Dev kit with the soil sensor on A0: soil moisture rides in the SC-1 block,
+ * the slot it has on the real hardware. The SC-1-only fields are left empty
+ * (battery 0, temperatures invalid, no rain). */
+static void attach_soil(struct report *r)
+{
+#ifdef CONFIG_SYLVAECHO_A0_SOIL
+	if (r->has_sc1) {
+		return;
+	}
+	r->has_sc1 = true;
+	r->sc1 = (struct sc1_data){
+		.temp_cell_cx100 = SC1_TEMP_INVALID,
+		.temp_soil_cx100 = SC1_TEMP_INVALID,
+		.soil_pct = soil_read_pct(),
+	};
+#else
+	ARG_UNUSED(r);
+#endif
+}
+
 /* ---------------------------------------------------------- Handlers */
 
 static void biodiversity_window(void)
@@ -196,6 +244,10 @@ static void biodiversity_window(void)
 	fill_tilt(&r);
 	read_climate(&r);
 	attach_sc1(&r);
+	attach_soil(&r);
+	LOG_INF("report: %.2f C, %u %%RH, %u.%u hPa, buzz %u, bird %u, tilt %d/%d (x0.1 deg)",
+		(double)r.temp_cx100 / 100.0, r.rh_pct, r.press_hpa_x10 / 10, r.press_hpa_x10 % 10,
+		r.buzz_index, r.bird_score, r.tilt_x_dx10, r.tilt_y_dx10);
 
 	bool tilted = abs(r.tilt_x_dx10) > TILT_ALERT_DEG_X10 ||
 		      abs(r.tilt_y_dx10) > TILT_ALERT_DEG_X10;
@@ -248,10 +300,13 @@ static bool logging_check(void)
 	int hits = 0;
 	uint8_t best = 0;
 
-	LOG_INF("wake: vibration %d mg", vib);
 	if (vib < VIB_RMS_MIN_MG) {
+		if (HAS_WAKE_LINE) {
+			LOG_INF("wake: vibration %d mg, below %d", vib, VIB_RMS_MIN_MG);
+		}
 		return false;
 	}
+	LOG_INF("wake: vibration %d mg", vib);
 	for (int i = 0; i < LOGGING_CHECK_CLIPS; i++) {
 		struct audio_features f;
 
@@ -286,23 +341,35 @@ static bool logging_check(void)
 
 int main(void)
 {
+#if DT_NODE_EXISTS(DT_NODELABEL(env76))
+	if (!device_is_ready(env) && device_is_ready(env_alt)) {
+		env = env_alt;
+	}
+#endif
 	const struct device *devs[] = { lora, imu, env };
 
 	for (size_t i = 0; i < ARRAY_SIZE(devs); i++) {
 		if (!device_is_ready(devs[i])) {
 			LOG_ERR("%s not ready", devs[i]->name);
+		} else {
+			LOG_INF("%s ready", devs[i]->name);
 		}
 	}
 	gpio_pin_configure_dt(&led, GPIO_OUTPUT_INACTIVE);
+#if DT_NODE_EXISTS(DT_NODELABEL(exp))
 	/* Unused expander pins P3, P4, P6, P7: drive low so they do not float. */
-	if (device_is_ready(exp)) {
+	if (device_is_ready(expander)) {
 		const gpio_pin_t spare[] = { 3, 4, 6, 7 };
 
 		for (size_t i = 0; i < ARRAY_SIZE(spare); i++) {
-			gpio_pin_configure(exp, spare[i], GPIO_OUTPUT_INACTIVE);
+			gpio_pin_configure(expander, spare[i], GPIO_OUTPUT_INACTIVE);
 		}
 	}
+#endif
 	audio_init();
+#ifdef CONFIG_SYLVAECHO_A0_SOIL
+	soil_init();
+#endif
 	sc1_init();
 	if (auth_init(CONFIG_SYLVAECHO_AUTH_KEY, sys_rand32_get()) == 0) {
 		LOG_INF("reports are signed (HMAC-SHA256)");
@@ -310,10 +377,22 @@ int main(void)
 		LOG_WRN("no auth key in secrets.conf: reports are NOT signed");
 	}
 
+#if HAS_WAKE_LINE
 	gpio_pin_configure_dt(&wake, GPIO_INPUT);
 	gpio_init_callback(&wake_cb, on_wake, BIT(wake.pin));
 	gpio_add_callback(wake.port, &wake_cb);
 	gpio_pin_interrupt_configure_dt(&wake, GPIO_INT_EDGE_TO_ACTIVE);
+#else
+	k_timer_start(&poll_timer, K_MSEC(CONFIG_SYLVAECHO_WAKE_POLL_MS),
+		      K_MSEC(CONFIG_SYLVAECHO_WAKE_POLL_MS));
+#endif
+
+	/* Start the accelerometer at 12.5 Hz (some drivers boot it powered down)
+	 * and let the first sample land. */
+	struct sensor_value odr = { .val1 = 12, .val2 = 500000 };
+
+	sensor_attr_set(imu, SENSOR_CHAN_ACCEL_XYZ, SENSOR_ATTR_SAMPLING_FREQUENCY, &odr);
+	k_msleep(200);
 
 	/* Baseline tilt at install time; the BLE setup flow will re-zero it. */
 	read_tilt(&base_pitch, &base_roll);
@@ -323,6 +402,7 @@ int main(void)
 	new_report(&boot, MSG_BOOT);
 	read_climate(&boot);
 	attach_sc1(&boot);
+	attach_soil(&boot);
 	radio_send(&boot, LORA_TX_DBM_REPORT);
 
 	int64_t next_bio = k_uptime_get() + (int64_t)BIO_INTERVAL_S * 1000;
