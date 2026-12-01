@@ -335,7 +335,10 @@ def build(design):
         for k in range(-24, 25, 4):
             tb_union(panel, box(add(add(c, n, 2.92), d, k), 51, 0.15, 0.06, u, d))
         pb = add_temp(comp, panel, 'SolarPanel'); paint(pb, A['cell'])
-        paint_faces(pb, A['silver'], lambda f: f.area < 0.6)       # grid faces are small (< 60 mm2)
+        def above_cell(f):                                         # grid faces stand above the cell top (n = 2.9)
+            q = f.pointOnFace
+            return sum((v * 10 - c[i]) * n[i] for i, v in enumerate((q.x, q.y, q.z))) > 2.905
+        paint_faces(pb, A['silver'], above_cell)
     safe('pod', pod)
 
     # ----- antenna (868 MHz, SMA, tilt knuckle) -----
@@ -416,16 +419,20 @@ def shots(design):
     vp = app.activeViewport
     try: vp.visualStyle = adsk.core.VisualStyles.ShadedVisualStyle
     except Exception: pass
-    views = {
-        'hero_3q':  ((215, 135, 330), (4, 18, 12)),
+    views = {                                  # hero last: the first shot after a new document can keep the empty-scene zoom
         'front':    ((0, 10, 420), (0, 10, 20)),
         'side':     ((420, 40, 60), (0, 20, 0)),
         'top_back': ((-180, 260, -60), (0, 20, 0)),
+        'hero_3q':  ((215, 135, 330), (4, 18, 12)),
     }
-    try:
-        cam = vp.camera; cam.isSmoothTransition = False; cam.isFitView = False
+    try:                                       # warm up: fit the model, then switch to a perspective camera
+        vp.fit(); vp.refresh(); adsk.doEvents()
+        cam = vp.camera; cam.isSmoothTransition = False
+        cam.cameraType = adsk.core.CameraTypes.PerspectiveCameraType
         cam.eye = P(215, 135, 330); cam.target = P(4, 18, 12); cam.upVector = V(0, 1, 0)
-        vp.camera = cam; vp.refresh(); adsk.doEvents()
+        cam.isFitView = False
+        vp.camera = cam; vp.refresh()
+        for _ in range(5): adsk.doEvents()
     except Exception:
         pass
     for nm, (eye, tgt) in views.items():
