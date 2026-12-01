@@ -176,6 +176,15 @@ def paint(body, a):
         try: body.appearance = a
         except Exception: pass
 
+def paint_faces(body, a, keep):
+    # colour some faces of a merged reference body differently (keep(face) -> True)
+    if not (body and a): return
+    for f in body.faces:
+        try:
+            if keep(f): f.appearance = a
+        except Exception:
+            pass
+
 # ---------------- build ----------------
 def build(design):
     comp = design.rootComponent
@@ -319,36 +328,41 @@ def build(design):
         for (x, z) in POD_SCREWS:                                           # M3 pilots, 12 mm deep
             tb_cut(frame, cyl((x, H / 2 - 1, z), 1.3, (x, H / 2 + 12, z)))
         b = add_temp(comp, frame, 'SolarPod'); paint(b, A['olive']); parts['SolarPod'] = b
-        cell = add_temp(comp, box(add(c, n, 1.9), 52, 55, 2, u, d), 'SolarCell'); paint(cell, A['cell'])
+        # reference only (not printed): cell, busbars and fingers as one body
+        panel = box(add(c, n, 1.9), 52, 55, 2, u, d)
         for k in (-13.5, 0, 13.5):
-            bus = add_temp(comp, box(add(add(c, n, 2.93), u, k), 0.8, 51, 0.08, u, d), 'Busbar'); paint(bus, A['silver'])
+            tb_union(panel, box(add(add(c, n, 2.93), u, k), 0.8, 51, 0.08, u, d))
         for k in range(-24, 25, 4):
-            fing = add_temp(comp, box(add(add(c, n, 2.92), d, k), 51, 0.15, 0.06, u, d), 'Finger'); paint(fing, A['silver'])
+            tb_union(panel, box(add(add(c, n, 2.92), d, k), 51, 0.15, 0.06, u, d))
+        pb = add_temp(comp, panel, 'SolarPanel'); paint(pb, A['cell'])
+        paint_faces(pb, A['silver'], lambda f: f.area < 0.6)       # grid faces are small (< 60 mm2)
     safe('pod', pod)
 
     # ----- antenna (868 MHz, SMA, tilt knuckle) -----
     def antenna():
         x, z = -26.0, 19.0
         y = H / 2
-        parts_ = [('SMA_Nut', cyl((x, y, z), 4.6, (x, y + 2.2, z)), A['gold']),
-                  ('SMA_Body', cyl((x, y + 2.2, z), 3.2, (x, y + 9, z)), A['gold']),
-                  ('Ant_Knuckle', cyl((x, y + 9, z), 5.0, (x, y + 22, z)), A['black']),
-                  ('Ant_Whip', cyl((x, y + 22, z), 4.6, (x, y + 118, z), 3.4), A['black']),
-                  ('Ant_Tip', cyl((x, y + 118, z), 3.4, (x, y + 121, z), 2.2), A['black'])]
-        for nm, t, ap in parts_:
-            paint(add_temp(comp, t, nm), ap)
+        # reference only (not printed): SMA nut, body, knuckle, whip and tip as one body
+        ant = cyl((x, y, z), 4.6, (x, y + 2.2, z))
+        for t in (cyl((x, y + 2.2, z), 3.2, (x, y + 9, z)),
+                  cyl((x, y + 9, z), 5.0, (x, y + 22, z)),
+                  cyl((x, y + 22, z), 4.6, (x, y + 118, z), 3.4),
+                  cyl((x, y + 118, z), 3.4, (x, y + 121, z), 2.2)):
+            tb_union(ant, t)
+        ab = add_temp(comp, ant, 'Antenna'); paint(ab, A['black'])
+        paint_faces(ab, A['gold'], lambda f: f.boundingBox.maxPoint.y < cm(y + 9) - 1e-4)   # SMA part gold
     safe('antenna', antenna)
 
     # ----- cable glands -----
     def glands():
-        for nm, x in (('Gland_Piezo', -18.0), ('Vent_Membrane', 22.0)):
-            y = -H / 2
-            g = cyl((x, y, 19), 8.6, (x, y - 2.6, 19))
-            tb_union(g, cyl((x, y - 2.6, 19), 7.4, (x, y - 9, 19)))
-            tb_union(g, cyl((x, y - 9, 19), 7.0, (x, y - 14, 19), 4.0))
-            paint(add_temp(comp, g, nm), A['black'])
-        cable = cyl((-18, -H / 2 - 14, 19), 2.2, (-18, -H / 2 - 70, 19))
-        paint(add_temp(comp, cable, 'Piezo_Cable'), A['black'])
+        # reference only (not printed): piezo gland, vent and piezo cable as one body
+        y = -H / 2
+        gl = cyl((-18, -H / 2 - 14, 19), 2.2, (-18, -H / 2 - 70, 19))
+        for x in (-18.0, 20.0):                       # same X as the gland holes in the housing
+            tb_union(gl, cyl((x, y, 19), 8.6, (x, y - 2.6, 19)))
+            tb_union(gl, cyl((x, y - 2.6, 19), 7.4, (x, y - 9, 19)))
+            tb_union(gl, cyl((x, y - 9, 19), 7.0, (x, y - 14, 19), 4.0))
+        paint(add_temp(comp, gl, 'Glands'), A['black'])
     safe('glands', glands)
 
     # ----- internals: battery, holder, PCB -----
