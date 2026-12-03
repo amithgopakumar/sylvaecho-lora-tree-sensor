@@ -21,6 +21,12 @@ PCB_Z = 25.0               # board back face Z
 BOSS = [(-34.5, -30.5), (34.5, -30.5), (-34.5, 30.5), (34.5, 30.5)]
 TILT = 25.0                # solar panel tilt, degrees toward the front
 POD_C = (10.0, 52.0, 24.0)
+GASKET_T = 1.0             # printed TPU gasket between housing rim and lid
+LID_Z0 = D_BASE + GASKET_T # lid underside
+BAT_Y = -9.0               # IFR18500 cell axis Y (low, to free the strip under the board top edge for SC-1)
+SC1_C = (0.0, 13.0)        # SC-1 add-on (46 x 21 mm) centre, Qwiic edge toward the top wall
+SC1_PED_TOP = 4.6          # pedestal top; 2 mm foam tape puts the SC-1 board at z 6.6, above the M4 heads
+POD_SCREWS = [(-1.0, 20.0), (21.0, 20.0)]   # (x, z) M3 screws from inside the housing up into the pod stand
 RENDER = False             # set True for photo-real renders (slow)
 TRUNK_R = 150.0
 TRUNK_CZ = -6.0 - TRUNK_R - 0.2
@@ -170,6 +176,15 @@ def paint(body, a):
         try: body.appearance = a
         except Exception: pass
 
+def paint_faces(body, a, keep):
+    # colour some faces of a merged reference body differently (keep(face) -> True)
+    if not (body and a): return
+    for f in body.faces:
+        try:
+            if keep(f): f.appearance = a
+        except Exception:
+            pass
+
 # ---------------- build ----------------
 def build(design):
     comp = design.rootComponent
@@ -181,9 +196,8 @@ def build(design):
         'cell':  make_app(design, 'SE Solar Cell', [['glass'], ['plastic', 'glossy']], (18, 30, 62)),
         'silver': make_app(design, 'SE Busbar', [['aluminum', 'polished'], ['aluminum'], ['steel']], None),
         'gold':  make_app(design, 'SE Gold', [['gold'], ['brass']], None),
-        'bark':  make_app(design, 'SE Bark', [['bark'], ['walnut'], ['oak'], ['pine'], ['cherry'], ['wood'], ['leather']], None),
-        'strap': make_app(design, 'SE Strap', [['fabric'], ['rubber'], ['plastic', 'matte']], (24, 24, 26)),
         'batt':  make_app(design, 'SE Cell Wrap', [['plastic', 'glossy'], ['plastic']], (40, 90, 160)),
+        'pcb':   make_app(design, 'SE PCB Green', [['plastic', 'glossy'], ['plastic']], (30, 75, 50)),
     }
     log('appearances', {k: (v.name if v else None) for k, v in A.items()})
     parts = {}
@@ -203,19 +217,23 @@ def build(design):
         for (px, py) in [(-26.5, 19), (26.5, 19), (-26.5, -19), (26.5, -19)]:   # PCB standoffs
             tools.append(add_temp(comp, cyl((px, PCB_CY + py, 1), 3.0, (px, PCB_CY + py, PCB_Z)), 'standoff'))
         for x in (-18.0, 18.0):                      # battery saddles
-            s = box((x, 0, 6.0), 4, 24, 8)
-            tb_cut(s, cyl((x - 3, 0, 13.5), 9.6, (x + 3, 0, 13.5)))
+            s = box((x, BAT_Y, 6.0), 4, 20, 8)
+            tb_cut(s, cyl((x - 3, BAT_Y, 13.5), 9.6, (x + 3, BAT_Y, 13.5)))
             tools.append(add_temp(comp, s, 'saddle'))
+        ped_z0 = 1.0                                 # SC-1 pedestal, foam-taped (the board has no mounting holes)
+        tools.append(add_temp(comp, box((SC1_C[0], SC1_C[1], (ped_z0 + SC1_PED_TOP) / 2), 38, 17, SC1_PED_TOP - ped_z0), 'sc1_pedestal'))
         combine(comp, b, tools, JOIN)
         holes = []
         for (x, y) in BOSS:
             holes.append(add_temp(comp, cyl((x, y, 12), 1.3, (x, y, D_BASE + 1)), 'h'))
         for (px, py) in [(-26.5, 19), (26.5, 19), (-26.5, -19), (26.5, -19)]:
             holes.append(add_temp(comp, cyl((px, PCB_CY + py, 15), 1.3, (px, PCB_CY + py, PCB_Z + 1)), 'h'))
-        holes.append(add_temp(comp, cyl((-26, 31, 19), 3.25, (-26, 40, 19)), 'sma'))        # SMA bulkhead
-        holes.append(add_temp(comp, cyl((10, 31, 12), 2.5, (10, 40, 12)), 'solar_cable'))  # panel cable grommet
-        holes.append(add_temp(comp, cyl((-18, -40, 19), 6.25, (-18, -31, 19)), 'gland_piezo'))
-        holes.append(add_temp(comp, cyl((20, -40, 19), 6.25, (20, -31, 19)), 'gland_vent'))
+        holes.append(add_temp(comp, cyl((-26, 31, 19), 3.4, (-26, 40, 19)), 'sma'))         # SMA bulkhead (1/4-36), +0.3 for print shrink
+        holes.append(add_temp(comp, cyl((10, 31, 12), 2.5, (10, 40, 12)), 'solar_cable'))  # panel cable, continues up through the pod
+        for (x, z) in POD_SCREWS:                                                          # pod fixing, M3 clearance
+            holes.append(add_temp(comp, cyl((x, 31, z), 1.7, (x, 40, z)), 'pod_screw'))
+        holes.append(add_temp(comp, cyl((-18, -40, 19), 6.45, (-18, -31, 19)), 'gland_piezo'))   # PG7 (12.5 mm thread), +0.4
+        holes.append(add_temp(comp, cyl((20, -40, 19), 6.45, (20, -31, 19)), 'gland_vent'))
         for (x, y) in [(-26, -22), (26, -22), (-26, 22), (26, 22)]:                         # mount screws
             holes.append(add_temp(comp, cyl((x, y, -1), 2.1, (x, y, 3)), 'h'))
         combine(comp, b, holes, CUT)
@@ -224,7 +242,7 @@ def build(design):
 
     # ----- lid -----
     def lid():
-        z0, z1 = D_BASE, D_BASE + LID_T
+        z0, z1 = LID_Z0, LID_Z0 + LID_T
         b = rrect_body(comp, 0, 0, W, H, R_CORNER, z0, z1, 'Lid')
         fillet(comp, edges_at_z(b, z1), 2.5)
         lip = rrect_body(comp, 0, 0, W - 2 * WALL - 0.6, H - 2 * WALL - 0.6, R_CORNER - WALL - 0.3, z0 - 3, z0, 'lip')
@@ -232,8 +250,8 @@ def build(design):
         combine(comp, lip, [inner], CUT)
         combine(comp, b, [lip], JOIN)
         b = comp.bRepBodies.itemByName('Lid')
-        pocket = rrect_body(comp, 0, 0, W - 16, H - 16, 6, z1 - 0.8, z1 + 1, 'pocket')
-        cuts = [pocket]
+        # notch the lip around the screw bosses; cut after the join so all four lip segments stay on the lid
+        cuts = [add_temp(comp, cyl((x, y, z0 - 4), 4.1, (x, y, z0)), 'notch') for (x, y) in BOSS]
         for (x, y) in BOSS:
             cuts.append(add_temp(comp, cyl((x, y, z0 - 1), 1.7, (x, y, z1 + 1)), 'h'))
             cuts.append(add_temp(comp, cyl((x, y, z1 - 2), 3.2, (x, y, z1 + 1)), 'cb'))
@@ -241,26 +259,33 @@ def build(design):
         cuts.append(add_temp(comp, cyl((led[0], led[1], z0 - 4), 1.6, (led[0], led[1], z1 + 1)), 'ledhole'))
         combine(comp, b, cuts, CUT)
         paint(b, A['olive']); parts['Lid'] = b
-        pipe = add_temp(comp, cyl((led[0], led[1], PCB_Z + PCB_T + 0.9), 1.5, (led[0], led[1], z1 - 0.8)), 'LightPipe')
+        pipe = add_temp(comp, cyl((led[0], led[1], PCB_Z + PCB_T + 0.9), 1.5, (led[0], led[1], z1)), 'LightPipe')
         paint(pipe, A['led']); parts['LightPipe'] = pipe
-        # logo text, raised 0.6 mm on the pocket floor
-        sk = comp.sketches.add(xy_plane(comp, z1 - 0.8))
+        # logo text, engraved 0.6 mm into the top face (the lid prints top face down)
+        sk = comp.sketches.add(xy_plane(comp, z1))
         ti = sk.sketchTexts.createInput2('SylvaEcho', cm(7.5))
         ti.setAsMultiLine(adsk.core.Point3D.create(cm(-30), cm(-27), 0), adsk.core.Point3D.create(cm(30), cm(-14), 0),
                           adsk.core.HorizontalAlignments.CenterHorizontalAlignment,
                           adsk.core.VerticalAlignments.MiddleVerticalAlignment, 0)
         st = sk.sketchTexts.add(ti)
-        ext = comp.features.extrudeFeatures.addSimple(st, VI(0.6), adsk.fusion.FeatureOperations.NewBodyFeatureOperation)
-        for i in range(ext.bodies.count):
-            ext.bodies.item(i).name = 'Logo'; paint(ext.bodies.item(i), A['white'])
+        try:
+            ei = comp.features.extrudeFeatures.createInput(st, CUT)
+            ei.setDistanceExtent(False, VI(-0.6))
+            ei.participantBodies = [b]
+            comp.features.extrudeFeatures.add(ei)
+        except Exception:
+            log('logo engrave fallback', traceback.format_exc().splitlines()[-1])
+            comp.features.extrudeFeatures.addSimple(st, VI(-0.6), CUT)
     safe('lid', lid)
 
     # ----- gasket seam, side bumpers -----
     def trims():
-        g = rrect_body(comp, 0, 0, W + 0.8, H + 0.8, R_CORNER + 0.4, D_BASE - 0.4, D_BASE + 0.4, 'Gasket')
-        gi = rrect_body(comp, 0, 0, W - 1, H - 1, R_CORNER - 0.5, D_BASE - 0.5, D_BASE + 0.5, 'gcut')
-        combine(comp, g, [gi], CUT)
-        paint(comp.bRepBodies.itemByName('Gasket'), A['black'])
+        g = rrect_body(comp, 0, 0, W - 0.4, H - 0.4, R_CORNER - 0.2, D_BASE, D_BASE + GASKET_T, 'Gasket')
+        gi = rrect_body(comp, 0, 0, W - 2 * WALL + 0.4, H - 2 * WALL + 0.4, R_CORNER - WALL + 0.2, D_BASE - 0.5, D_BASE + GASKET_T + 0.5, 'gcut')
+        gh = [add_temp(comp, cyl((x, y, D_BASE - 0.5), 1.9, (x, y, D_BASE + GASKET_T + 0.5)), 'gh') for (x, y) in BOSS]
+        combine(comp, g, [gi] + gh, CUT)
+        g = comp.bRepBodies.itemByName('Gasket')
+        paint(g, A['black']); parts['Gasket'] = g
         for s in (-1, 1):
             bb = add_temp(comp, box((s * (W / 2 + 1.0), 0, 21), 3.2, 44, 12), 'Bumper_' + ('L' if s < 0 else 'R'))
             try:
@@ -282,8 +307,8 @@ def build(design):
         tb_cut(ring, cyl((0, -21, TRUNK_CZ), TRUNK_R - 1, (0, 21, TRUNK_CZ)))
         ring_b = add_temp(comp, ring, 'strapcut')
         holes = [trunk_cut, ring_b]
-        for (x, y) in [(-26, -22), (26, -22), (-26, 22), (26, 22)]:
-            holes.append(add_temp(comp, cyl((x, y, -13), 2.1, (x, y, 1)), 'h'))
+        for (x, y) in [(-26, -22), (26, -22), (-26, 22), (26, 22)]:                         # M4 heat-set inserts, pressed in from the front face
+            holes.append(add_temp(comp, cyl((x, y, -13), 2.8, (x, y, 1)), 'h'))
         combine(comp, plate, holes, CUT)
         paint(plate, A['black']); parts['TreeMount'] = plate
     safe('mount', mount)
@@ -299,45 +324,55 @@ def build(design):
         stand = box((c[0], 36 + 15, c[2] - 2), 36, 30, 30)
         tb_cut(stand, box(add(c, n, -3 + 50), 300, 300, 100, u, d))
         tb_union(frame, stand)
+        tb_cut(frame, cyl((10, H / 2 - 1, 12), 2.5, (10, 64, 12)))          # panel cable down into the housing grommet
+        for (x, z) in POD_SCREWS:                                           # M3 pilots, 12 mm deep
+            tb_cut(frame, cyl((x, H / 2 - 1, z), 1.3, (x, H / 2 + 12, z)))
         b = add_temp(comp, frame, 'SolarPod'); paint(b, A['olive']); parts['SolarPod'] = b
-        cell = add_temp(comp, box(add(c, n, 1.9), 52, 55, 2, u, d), 'SolarCell'); paint(cell, A['cell'])
+        # reference only (not printed): cell, busbars and fingers as one body
+        panel = box(add(c, n, 1.9), 52, 55, 2, u, d)
         for k in (-13.5, 0, 13.5):
-            bus = add_temp(comp, box(add(add(c, n, 2.93), u, k), 0.8, 51, 0.08, u, d), 'Busbar'); paint(bus, A['silver'])
+            tb_union(panel, box(add(add(c, n, 2.93), u, k), 0.8, 51, 0.08, u, d))
         for k in range(-24, 25, 4):
-            fing = add_temp(comp, box(add(add(c, n, 2.92), d, k), 51, 0.15, 0.06, u, d), 'Finger'); paint(fing, A['silver'])
+            tb_union(panel, box(add(add(c, n, 2.92), d, k), 51, 0.15, 0.06, u, d))
+        pb = add_temp(comp, panel, 'SolarPanel'); paint(pb, A['cell'])
+        def above_cell(f):                                         # grid faces stand above the cell top (n = 2.9)
+            q = f.pointOnFace
+            return sum((v * 10 - c[i]) * n[i] for i, v in enumerate((q.x, q.y, q.z))) > 2.905
+        paint_faces(pb, A['silver'], above_cell)
     safe('pod', pod)
 
     # ----- antenna (868 MHz, SMA, tilt knuckle) -----
     def antenna():
         x, z = -26.0, 19.0
         y = H / 2
-        parts_ = [('SMA_Nut', cyl((x, y, z), 4.6, (x, y + 2.2, z)), A['gold']),
-                  ('SMA_Body', cyl((x, y + 2.2, z), 3.2, (x, y + 9, z)), A['gold']),
-                  ('Ant_Knuckle', cyl((x, y + 9, z), 5.0, (x, y + 22, z)), A['black']),
-                  ('Ant_Whip', cyl((x, y + 22, z), 4.6, (x, y + 118, z), 3.4), A['black']),
-                  ('Ant_Tip', cyl((x, y + 118, z), 3.4, (x, y + 121, z), 2.2), A['black'])]
-        for nm, t, ap in parts_:
-            paint(add_temp(comp, t, nm), ap)
+        # reference only (not printed): SMA nut, body, knuckle, whip and tip as one body
+        ant = cyl((x, y, z), 4.6, (x, y + 2.2, z))
+        for t in (cyl((x, y + 2.2, z), 3.2, (x, y + 9, z)),
+                  cyl((x, y + 9, z), 5.0, (x, y + 22, z)),
+                  cyl((x, y + 22, z), 4.6, (x, y + 118, z), 3.4),
+                  cyl((x, y + 118, z), 3.4, (x, y + 121, z), 2.2)):
+            tb_union(ant, t)
+        ab = add_temp(comp, ant, 'Antenna'); paint(ab, A['black'])
+        paint_faces(ab, A['gold'], lambda f: f.boundingBox.maxPoint.y < cm(y + 9) - 1e-4)   # SMA part gold
     safe('antenna', antenna)
 
     # ----- cable glands -----
     def glands():
-        for nm, x in (('Gland_Piezo', -18.0), ('Vent_Membrane', 22.0)):
-            y = -H / 2
-            g = cyl((x, y, 19), 8.6, (x, y - 2.6, 19))
-            tb_union(g, cyl((x, y - 2.6, 19), 7.4, (x, y - 9, 19)))
-            tb_union(g, cyl((x, y - 9, 19), 7.0, (x, y - 14, 19), 4.0))
-            paint(add_temp(comp, g, nm), A['black'])
-        cable = cyl((-18, -H / 2 - 14, 19), 2.2, (-18, -H / 2 - 70, 19))
-        paint(add_temp(comp, cable, 'Piezo_Cable'), A['black'])
+        # reference only (not printed): piezo gland, vent and piezo cable as one body
+        y = -H / 2
+        gl = cyl((-18, -H / 2 - 14, 19), 2.2, (-18, -H / 2 - 70, 19))
+        for x in (-18.0, 20.0):                       # same X as the gland holes in the housing
+            tb_union(gl, cyl((x, y, 19), 8.6, (x, y - 2.6, 19)))
+            tb_union(gl, cyl((x, y - 2.6, 19), 7.4, (x, y - 9, 19)))
+            tb_union(gl, cyl((x, y - 9, 19), 7.0, (x, y - 14, 19), 4.0))
+        paint(add_temp(comp, gl, 'Glands'), A['black'])
     safe('glands', glands)
 
     # ----- internals: battery, holder, PCB -----
     def internals():
-        hold = box((0, 0, 11.5), 63, 22, 18)
-        tb_cut(hold, box((0, 0, 14.5), 55, 19, 18))
-        paint(add_temp(comp, hold, 'BatteryHolder'), A['black'])
-        paint(add_temp(comp, cyl((-25.25, 0, 13.5), 9.2, (25.25, 0, 13.5)), 'LiFePO4_IFR18500'), A['batt'])
+        paint(add_temp(comp, cyl((-25.25, BAT_Y, 13.5), 9.2, (25.25, BAT_Y, 13.5)), 'LiFePO4_IFR18500'), A['batt'])
+        sc1 = add_temp(comp, box((SC1_C[0], SC1_C[1], SC1_PED_TOP + 2.0 + 0.8), 46, 21, 1.6), 'SC1_Board')
+        paint(sc1, A['pcb'])
     safe('internals', internals)
 
     def pcb():
@@ -362,21 +397,13 @@ def build(design):
         log('pcb size cm', sx, sy, sz)
     safe('pcb', pcb)
 
-    # ----- scene: trunk and strap -----
-    def scene():
-        t = add_temp(comp, cyl((0, -380, TRUNK_CZ), TRUNK_R, (0, 380, TRUNK_CZ)), 'Trunk')
-        paint(t, A['bark'])
-        ring = cyl((0, -19, TRUNK_CZ), TRUNK_R + 1.6, (0, 19, TRUNK_CZ))
-        tb_cut(ring, cyl((0, -20, TRUNK_CZ), TRUNK_R + 0.1, (0, 20, TRUNK_CZ)))
-        paint(add_temp(comp, ring, 'Strap'), A['strap'])
-    # no tree trunk or strap in the scene: the case is shown on its own
     return parts
 
 # ---------------- outputs ----------------
 def export(design, parts):
     em = design.exportManager
     os.makedirs(OUT + '/print', exist_ok=True)
-    for nm in ('Housing', 'Lid', 'TreeMount', 'SolarPod', 'Bumper_L', 'Bumper_R', 'LightPipe'):
+    for nm in ('Housing', 'Lid', 'Gasket', 'TreeMount', 'SolarPod', 'Bumper_L', 'Bumper_R', 'LightPipe'):
         b = parts.get(nm)
         if not b: continue
         try:
@@ -392,16 +419,20 @@ def shots(design):
     vp = app.activeViewport
     try: vp.visualStyle = adsk.core.VisualStyles.ShadedVisualStyle
     except Exception: pass
-    views = {
-        'hero_3q':  ((215, 135, 330), (4, 18, 12)),
+    views = {                                  # hero last: the first shot after a new document can keep the empty-scene zoom
         'front':    ((0, 10, 420), (0, 10, 20)),
         'side':     ((420, 40, 60), (0, 20, 0)),
         'top_back': ((-180, 260, -60), (0, 20, 0)),
+        'hero_3q':  ((215, 135, 330), (4, 18, 12)),
     }
-    try:
-        cam = vp.camera; cam.isSmoothTransition = False; cam.isFitView = False
+    try:                                       # warm up: fit the model, then switch to a perspective camera
+        vp.fit(); vp.refresh(); adsk.doEvents()
+        cam = vp.camera; cam.isSmoothTransition = False
+        cam.cameraType = adsk.core.CameraTypes.PerspectiveCameraType
         cam.eye = P(215, 135, 330); cam.target = P(4, 18, 12); cam.upVector = V(0, 1, 0)
-        vp.camera = cam; vp.refresh(); adsk.doEvents()
+        cam.isFitView = False
+        vp.camera = cam; vp.refresh()
+        for _ in range(5): adsk.doEvents()
     except Exception:
         pass
     for nm, (eye, tgt) in views.items():
