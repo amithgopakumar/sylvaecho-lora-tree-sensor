@@ -52,5 +52,5 @@ Status (30 Nov 2026)
   - Tested on a laptop: Mosquitto with this broker config (passwords, ACL, TLS on 8883
     with a test certificate), the server, fake_gateway.py and attack_test.py over MQTT.
   - Not yet run on a real cloud server; setup_server.sh is written for Ubuntu 24.04.
-  - Gateway_zephyr speaks plain MQTT only so far: use it with a local broker; the Arduino
-    gateway (Gateway/) has TLS for the cloud broker.
+  - Gateway_zephyr speaks plain MQTT only so far: use it with a local broker until TLS
+    for the cloud broker is added.

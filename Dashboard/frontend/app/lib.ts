@@ -1,5 +1,5 @@
 /* Types and helpers shared by the dashboard. Data shapes follow the gateway's
- * JSON (Gateway/src/decode.cpp) plus the fields the backend adds (ts, risk). */
+ * JSON (Gateway_zephyr/src/decode.cpp) plus the fields the backend adds (ts, risk). */
 
 export type Sc1 = {
   vbat_v: number;

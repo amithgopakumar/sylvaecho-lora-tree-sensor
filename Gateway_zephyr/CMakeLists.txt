@@ -14,10 +14,7 @@ endif()
 find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 project(sylvaecho_gateway)
 
-# Same decoder as the Arduino gateway, so both always agree on the report format.
-set(SHARED ${CMAKE_CURRENT_SOURCE_DIR}/../Gateway/src)
-target_include_directories(app PRIVATE ${SHARED})
 target_sources(app PRIVATE
     src/main.cpp
-    ${SHARED}/decode.cpp
+    src/decode.cpp
 )

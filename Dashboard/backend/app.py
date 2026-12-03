@@ -2,7 +2,7 @@
 SylvaEcho dashboard backend (FastAPI + SQLite).
 
 Reports arrive one way: MQTT. Each gateway publishes the decoded packet as JSON
-(Gateway/src/decode.cpp, report_to_json) to sylvaecho/<node>/<type> on a broker,
+(Gateway_zephyr/src/decode.cpp, report_to_json) to sylvaecho/<node>/<type> on a broker,
 and this server subscribes to sylvaecho/+/+ (set MQTT_HOST).
   - Local test:  a broker on the same PC, MQTT_HOST=localhost
   - Cloud:       the broker on the server (Dashboard/deploy). Gateways connect to it

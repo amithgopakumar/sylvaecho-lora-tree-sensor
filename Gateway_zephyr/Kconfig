@@ -16,9 +16,9 @@ config GW_MQTT_HOST
 	help
 	  Leave empty to switch MQTT off. Reports are published to
 	  sylvaecho/<node>/<type>. MQTT is the gateway's one uplink.
-	  This Zephyr build speaks plain MQTT (port 1883), so use it with a
-	  broker on the local network. For the cloud broker (TLS, port 8883)
-	  use the Arduino gateway in Gateway/ until TLS is added here.
+	  This build speaks plain MQTT (port 1883) so far, so use it with a
+	  broker on the local network. TLS (port 8883) for the cloud broker
+	  is still to be added.
 
 config GW_MQTT_PORT
 	int "MQTT broker port"

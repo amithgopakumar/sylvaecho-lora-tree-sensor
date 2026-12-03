@@ -1,6 +1,6 @@
 """
 SylvaEcho report format, in Python (mirror of Firmware/src/payload.c, auth.c
-and Gateway/src/decode.cpp).
+and Gateway_zephyr/src/decode.cpp).
 
   19-byte base report
   + 24-byte SC-1 block            when byte 18 has EXT_SC1
