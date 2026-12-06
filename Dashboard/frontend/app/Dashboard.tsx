@@ -121,7 +121,7 @@ export default function Dashboard() {
   const [authState, setAuthState] = useState<"checking" | "login" | "ok">("checking");
   const [authRequired, setAuthRequired] = useState(false);
   const [pw, setPw] = useState("");
-  const [pwBad, setPwBad] = useState(false);
+  const [pwBad, setPwBad] = useState("");
 
   const [tab, setTab] = useState(0);
   const [metric, setMetric] = useState<MetricId>("risk");
@@ -193,9 +193,10 @@ export default function Dashboard() {
 
   const submitLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    setPwBad(false);
-    if (await login(pw)) { setPw(""); setAuthState("ok"); }
-    else setPwBad(true);
+    setPwBad("");
+    const err = await login(pw);
+    if (!err) { setPw(""); setAuthState("ok"); }
+    else setPwBad(err);
   };
 
   const loadHist = useCallback(async (list: NodeSummary[], day: number) => {
@@ -507,8 +508,8 @@ export default function Dashboard() {
           <div className="t">SylvaEcho Canopy</div>
           <div className="s">Sign in to see the forest</div>
           <input type="password" autoFocus placeholder="Dashboard password" value={pw} aria-label="Dashboard password"
-            onChange={(e) => { setPw(e.target.value); setPwBad(false); }} className={pwBad ? "bad" : ""} />
-          {pwBad && <div className="err">Wrong password</div>}
+            onChange={(e) => { setPw(e.target.value); setPwBad(""); }} className={pwBad ? "bad" : ""} />
+          {pwBad && <div className="err">{pwBad}</div>}
           <button type="submit" disabled={!pw}>Sign in</button>
         </form>
       )}

@@ -59,6 +59,18 @@ fi
 docker --version
 docker compose version
 
+echo "== automatic security updates for the operating system"
+if command -v dnf >/dev/null 2>&1; then
+	if dnf install -y -q dnf-automatic >/dev/null 2>&1 && [ -f /etc/dnf/automatic.conf ]; then
+		sed -i -e 's/^upgrade_type *=.*/upgrade_type = security/' -e 's/^apply_updates *=.*/apply_updates = yes/' /etc/dnf/automatic.conf
+		systemctl enable --now dnf-automatic.timer >/dev/null 2>&1 && echo "on (dnf-automatic, security updates daily)"
+	else
+		echo "skipped: dnf-automatic is not available; run  sudo dnf upgrade  now and then"
+	fi
+else
+	echo "Ubuntu applies security updates by itself (unattended-upgrades)"
+fi
+
 echo "== settings in $DASH/.env"
 rnd() { tr -dc 'A-Za-z0-9' < /dev/urandom | head -c "$1"; }
 if [ ! -f .env ]; then
@@ -101,5 +113,7 @@ else
 fi
 if [ "$NEW" = 1 ]; then
 	echo "Dashboard password: $(sed -n 's/^DASH_PASSWORD=//p' .env)   (kept in $DASH/.env)"
+else
+	echo "Dashboard password (unchanged):  sudo grep DASH_PASSWORD $DASH/.env"
 fi
 echo "Next: sign in, press + and register your gateway (its Wi-Fi MAC) and a test tree."

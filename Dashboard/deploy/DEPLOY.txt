@@ -19,6 +19,8 @@ What is checked, in order
      revoked) in the dashboard. Revoking a gateway also removes its broker login.
   4. Signature. Every report is signed by its tree (HMAC-SHA256 + boot epoch + counter), so even
      a stolen gateway login cannot forge, alter or replay a report.
+  Dashboard: HTTPS, one password (Dashboard/.env); 5 wrong passwords from one address lock it
+  out for 15 min (LOGIN_MAX_FAILS, LOGIN_LOCK_S) and send a phone alert when NTFY_URL is set.
 
 
 Set up a server (Amazon Linux 2023 or Ubuntu)

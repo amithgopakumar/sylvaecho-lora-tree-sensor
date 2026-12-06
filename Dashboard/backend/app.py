@@ -25,8 +25,10 @@ Security
     packets (protocol.py). Rejections go to /api/security, the live socket and
     the phone.
   - Phone alerts through ntfy (alerts.py, NTFY_URL).
-  - DASH_PASSWORD protects the dashboard API and live socket. Serve over HTTPS
-    with Dashboard/Caddyfile (Dashboard/deploy sets up the whole cloud server).
+  - DASH_PASSWORD protects the dashboard API and live socket. After
+    LOGIN_MAX_FAILS wrong passwords an address is locked out for LOGIN_LOCK_S
+    (and a phone alert goes out). Serve over HTTPS with Dashboard/Caddyfile
+    (Dashboard/docker-compose.yml runs the whole cloud server).
 
 The browser gets the current state from the REST API and live updates over /ws.
 
@@ -49,7 +51,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -73,6 +75,8 @@ PUBLIC_MQTT_PORT = int(os.getenv("PUBLIC_MQTT_PORT", "1883"))
 KEYS_PATH = Path(os.getenv("KEYS_PATH", Path(__file__).with_name("keys.json")))
 DASH_PASSWORD = os.getenv("DASH_PASSWORD", "")
 SESSION_S = 7 * 86400
+LOGIN_MAX_FAILS = int(os.getenv("LOGIN_MAX_FAILS", "5"))     # wrong passwords from one address ...
+LOGIN_LOCK_S = int(os.getenv("LOGIN_LOCK_S", "900"))         # ... lock it out for 15 min
 DUP_WINDOW_S = 10  # the same packet heard twice within seconds (two gateways) is a duplicate, not an attack
 OFFLINE_AFTER_S = 75 * 60  # a node reports every 30 min; two missed reports = offline
 
@@ -733,7 +737,11 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="SylvaEcho dashboard API", lifespan=lifespan)
+# No public API docs: the API is only for this dashboard (API_DOCS=1 turns them on for development).
+_docs = os.getenv("API_DOCS", "0") == "1"
+app = FastAPI(title="SylvaEcho dashboard API", lifespan=lifespan,
+              docs_url="/api/docs" if _docs else None, redoc_url=None,
+              openapi_url="/api/openapi.json" if _docs else None)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=os.getenv("CORS_ORIGINS", "http://localhost:3000").split(","),
@@ -752,13 +760,34 @@ def session(authorization: str | None = Header(default=None)):
     return {"auth_required": bool(DASH_PASSWORD), "ok": session_ok(token)}
 
 
+LOGIN_FAILS: dict[str, list[float]] = {}  # client address -> times of recent wrong passwords
+
+
 @app.post("/api/login")
-async def login(body: Login):
+async def login(body: Login, request: Request):
     if not DASH_PASSWORD:
         return {"token": "", "expires_in": 0}
+    # Behind Caddy the client address comes from X-Forwarded-For, which Caddy sets itself.
+    ip = request.client.host if request.client else "unknown"
+    now = time.time()
+    if len(LOGIN_FAILS) > 10000:  # keep memory bounded
+        for k in [k for k, v in LOGIN_FAILS.items() if now - v[-1] > LOGIN_LOCK_S]:
+            del LOGIN_FAILS[k]
+    fails = [t for t in LOGIN_FAILS.get(ip, []) if now - t < LOGIN_LOCK_S]
+    if len(fails) >= LOGIN_MAX_FAILS:
+        wait = int(LOGIN_LOCK_S - (now - fails[-LOGIN_MAX_FAILS])) // 60 + 1
+        raise HTTPException(429, f"too many wrong passwords from this address, try again in {wait} min")
     if not hmac.compare_digest(body.password.encode(), DASH_PASSWORD.encode()):
+        fails.append(now)
+        LOGIN_FAILS[ip] = fails
+        print(f"login: wrong password from {ip} ({len(fails)}/{LOGIN_MAX_FAILS})")
+        if len(fails) >= LOGIN_MAX_FAILS:
+            alerts.notify(-1, f"login-lock-{ip}", "Dashboard login locked",
+                          f"{LOGIN_MAX_FAILS} wrong passwords from {ip}; locked for {LOGIN_LOCK_S // 60} min.", "high", "lock")
         await asyncio.sleep(1.0)  # slow down guessing
         raise HTTPException(401, "wrong password")
+    LOGIN_FAILS.pop(ip, None)
+    print(f"login: signed in from {ip}")
     token = secrets.token_urlsafe(32)
     SESSIONS[token] = time.time() + SESSION_S
     return {"token": token, "expires_in": SESSION_S}

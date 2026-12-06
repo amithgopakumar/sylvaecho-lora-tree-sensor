@@ -180,11 +180,13 @@ export async function getSession(): Promise<{ auth_required: boolean; ok: boolea
   return r.json();
 }
 
-export async function login(password: string): Promise<boolean> {
+/** Sign in. Returns "" on success, otherwise the message to show. */
+export async function login(password: string): Promise<string> {
   const r = await fetch(`${API}/api/login`, { method: "POST", headers: headers(true), body: JSON.stringify({ password }) });
-  if (!r.ok) return false;
+  if (r.status === 429) return `Locked: ${((await r.json().catch(() => ({}))) as { detail?: string }).detail ?? "too many attempts"}`;
+  if (!r.ok) return "Wrong password";
   setToken((await r.json()).token);
-  return true;
+  return "";
 }
 
 export async function logout() {
