@@ -2,8 +2,8 @@
 SylvaEcho dashboard backend (FastAPI + SQLite).
 
 Reports arrive one way: MQTT. Each gateway publishes the decoded packet as JSON
-(Gateway_zephyr/src/decode.cpp, report_to_json) to sylvaecho/<node>/<type> on a broker,
-and this server subscribes to sylvaecho/+/+ (set MQTT_HOST).
+(Gateway_zephyr/src/decode.cpp, report_to_json) to sylvaecho/<gateway>/<node>/<type>
+on a broker, and this server subscribes to sylvaecho/# (set MQTT_HOST).
   - Local test:  a broker on the same PC, MQTT_HOST=localhost
   - Cloud:       the broker on the server (Dashboard/deploy). Gateways connect to it
                  over TLS on port 8883 with their own user name and password; this
@@ -12,8 +12,15 @@ and this server subscribes to sylvaecho/+/+ (set MQTT_HOST).
                  tools/fake_gateway.py publishes the same simulated packets over MQTT.
 
 Security
+  - Registered gateways (MAC identity, mqtt_logins.py): a gateway logs in to the
+    broker as gw-<its Wi-Fi MAC> with a password issued here, and the broker lets it
+    publish only under sylvaecho/gw-<its MAC>/. This server accepts reports only
+    from gateways registered and active in the dashboard, and writes the broker's
+    password file from that list (MQTT_PASSWD_FILE).
+  - Registered trees: only nodes registered in the dashboard are accepted, each
+    with its own signing key.
   - Signed reports: the gateway forwards the raw packet ("raw" hex). For every
-    node with a key in keys.json the server checks the HMAC-SHA256 tag and the
+    registered tree the server checks the HMAC-SHA256 tag and the
     (boot epoch, counter) pair, and rejects unsigned, forged and replayed
     packets (protocol.py). Rejections go to /api/security, the live socket and
     the phone.
@@ -44,9 +51,10 @@ from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 import alerts
+import mqtt_logins
 import protocol
 
 DB_PATH = Path(os.getenv("DB_PATH", Path(__file__).with_name("sylvaecho.db")))
@@ -57,13 +65,18 @@ MQTT_PASS = os.getenv("MQTT_PASS", "")
 MQTT_TLS = os.getenv("MQTT_TLS", "0") == "1"      # only when the broker is on another machine
 MQTT_CA = os.getenv("MQTT_CA", "")                # CA file for MQTT_TLS (empty: system CAs)
 DEMO = os.getenv("DEMO", "0") == "1"
+# Broker logins for registered gateways are written here (empty: not managed by this server).
+MQTT_PASSWD_FILE = os.getenv("MQTT_PASSWD_FILE", "")
+# How gateways reach the broker, for the settings shown when a gateway is registered.
+PUBLIC_MQTT_HOST = os.getenv("PUBLIC_MQTT_HOST", "localhost")
+PUBLIC_MQTT_PORT = int(os.getenv("PUBLIC_MQTT_PORT", "1883"))
 KEYS_PATH = Path(os.getenv("KEYS_PATH", Path(__file__).with_name("keys.json")))
 DASH_PASSWORD = os.getenv("DASH_PASSWORD", "")
 SESSION_S = 7 * 86400
 DUP_WINDOW_S = 10  # the same packet heard twice within seconds (two gateways) is a duplicate, not an attack
 OFFLINE_AFTER_S = 75 * 60  # a node reports every 30 min; two missed reports = offline
 
-# Invented names for the demo trees and for nodes that have no name yet.
+# Invented names for the demo trees (DEMO=1) and for keys.json entries imported without a name.
 NODE_NAMES = {1: "Teak Ridge", 2: "Rosewood Bend", 3: "Laurel Slope"}
 
 DEFAULT_SETTINGS = {
@@ -103,8 +116,20 @@ with DB_LOCK:
         CREATE TABLE IF NOT EXISTS auth_epochs (node INTEGER, epoch INTEGER, PRIMARY KEY (node, epoch));
         CREATE TABLE IF NOT EXISTS security (id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, node INTEGER,
                                              reason TEXT, detail TEXT, raw TEXT, demo INTEGER);
+        CREATE TABLE IF NOT EXISTS trees (node INTEGER PRIMARY KEY, name TEXT NOT NULL, species TEXT,
+                                          lat REAL, lon REAL, notes TEXT, key TEXT NOT NULL,
+                                          active INTEGER NOT NULL DEFAULT 1, created REAL NOT NULL,
+                                          demo INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS gateways (id TEXT PRIMARY KEY, mac TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+                                             location TEXT, pw_hash TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1,
+                                             created REAL NOT NULL, last_seen REAL, status TEXT, status_ts REAL,
+                                             rx INTEGER NOT NULL DEFAULT 0, rejected INTEGER NOT NULL DEFAULT 0,
+                                             stats TEXT);
         """
     )
+    if "gw" not in {r[1] for r in DB.execute("PRAGMA table_info(security)")}:
+        DB.execute("ALTER TABLE security ADD COLUMN gw TEXT")  # databases from before gateway registration
+    DB.commit()
 
 
 def get_settings() -> dict[str, Any]:
@@ -128,22 +153,87 @@ def put_settings(patch: dict[str, Any]) -> dict[str, Any]:
     return get_settings()
 
 
-# ------------------------------------------------------------------ report signing
-def load_keys() -> dict[int, bytes]:
-    """keys.json: {"1": "<64 hex digits>", ...}. Same key as the node's secrets.conf."""
-    keys: dict[int, bytes] = {}
-    if KEYS_PATH.exists():
-        for node, hexkey in json.loads(KEYS_PATH.read_text()).items():
-            keys[int(node)] = bytes.fromhex(hexkey)
-    return keys
-
-
-KEYS = load_keys()
-
-
+# ------------------------------------------------------------------ registry: trees and gateways
 def demo_key(node: int) -> bytes:
     """Fixed, public keys for the simulator only. Never use them on real nodes."""
     return hashlib.sha256(f"sylvaecho-demo-key-{node}".encode()).digest()
+
+
+TREES: dict[int, dict[str, Any]] = {}  # registered trees by node id, with their signing keys
+
+
+def load_trees() -> None:
+    with DB_LOCK:
+        rows = DB.execute("SELECT * FROM trees").fetchall()
+    TREES.clear()
+    TREES.update({r["node"]: dict(r) for r in rows})
+
+
+def add_tree(node: int, name: str, key: bytes, demo: bool = False, **meta: Any) -> None:
+    with DB_LOCK:
+        DB.execute(
+            "INSERT INTO trees(node, name, species, lat, lon, notes, key, active, created, demo) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+            (node, name, meta.get("species"), meta.get("lat"), meta.get("lon"), meta.get("notes"),
+             key.hex(), time.time(), int(demo)),
+        )
+        DB.commit()
+
+
+def import_old_keys() -> None:
+    """Trees from keys.json (the file used before the registry) and, with DEMO=1, the simulated trees."""
+    load_trees()
+    if KEYS_PATH.exists():
+        for node, hexkey in json.loads(KEYS_PATH.read_text()).items():
+            n = int(node)
+            if n not in TREES and len(bytes.fromhex(hexkey)) == 32:
+                add_tree(n, NODE_NAMES.get(n, f"Tree {n:02d}"), bytes.fromhex(hexkey))
+                print(f"registry: imported node {n} from {KEYS_PATH.name}")
+    if DEMO:
+        for n, name in NODE_NAMES.items():
+            if n not in TREES:
+                add_tree(n, name, demo_key(n), demo=True, notes="simulated tree (DEMO=1)")
+    load_trees()
+
+
+def tree_name(node: Any) -> str:
+    if not isinstance(node, int):
+        return "unknown node"
+    t = TREES.get(node)
+    return t["name"] if t else f"node {node}"
+
+
+def get_gateway(gw: str) -> dict[str, Any] | None:
+    with DB_LOCK:
+        row = DB.execute("SELECT * FROM gateways WHERE id = ?", (gw,)).fetchone()
+    return dict(row) if row else None
+
+
+def gateway_online(g: dict[str, Any]) -> bool:
+    """The gateway's retained status message (with a last will) says online/offline; old firmware: recent traffic."""
+    if g.get("status") in ("online", "offline"):
+        return g["status"] == "online"
+    return bool(g.get("last_seen")) and time.time() - g["last_seen"] < OFFLINE_AFTER_S
+
+
+def sync_broker_logins() -> bool:
+    """Write the broker's password file: this server's own login plus every active gateway."""
+    if not MQTT_PASSWD_FILE:
+        return False
+    path = Path(MQTT_PASSWD_FILE)
+    current = mqtt_logins.read_passwd_file(path)
+    entries: list[tuple[str, str]] = []
+    if MQTT_USER and MQTT_PASS:
+        old = current.get(MQTT_USER)
+        keep = old if old and mqtt_logins.check_password(old, MQTT_PASS) else None  # no reload on every restart
+        entries.append((MQTT_USER, keep or mqtt_logins.hash_password(MQTT_PASS)))
+    with DB_LOCK:
+        rows = DB.execute("SELECT id, pw_hash FROM gateways WHERE active = 1 ORDER BY id").fetchall()
+    entries += [(r["id"], r["pw_hash"]) for r in rows]
+    changed = mqtt_logins.write_passwd_file(path, entries)
+    if changed:
+        print(f"broker: wrote {len(rows)} gateway login(s) to {path}")
+    return changed
 
 
 class Rejected(Exception):
@@ -175,12 +265,12 @@ def verify(report: dict[str, Any]) -> dict[str, Any]:
         merged = {**decoded, **{k: report[k] for k in ("rssi", "snr", "demo") if k in report}}
     else:
         raw, merged = None, dict(report)
-    key = KEYS.get(node) if node is not None else None
-    if key is None and DEMO and node in NODE_NAMES:
-        key = demo_key(node)  # the simulated trees always sign, so attacks on them are caught
-    if key is None:
-        merged["verified"] = False
-        return merged
+    tree = TREES.get(node) if isinstance(node, int) else None
+    if tree is None:
+        raise Rejected("unregistered_node", f"node {node} is not a registered tree", 403)
+    if not tree["active"]:
+        raise Rejected("retired_node", f"node {node} ({tree['name']}) is retired", 403)
+    key = bytes.fromhex(tree["key"])
 
     if raw is None or "auth" not in merged:
         raise Rejected("unsigned", "unsigned packet from a node that has a key", 403)
@@ -214,26 +304,35 @@ def verify(report: dict[str, Any]) -> dict[str, Any]:
     return merged
 
 
-def record_security(rej: Rejected, report: dict[str, Any]) -> dict[str, Any]:
+REJECT_LABELS = {
+    "replay": "Replayed packet rejected", "bad_tag": "Forged packet rejected",
+    "unsigned": "Unsigned packet rejected", "malformed": "Malformed packet rejected",
+    "unregistered_node": "Unregistered tree rejected", "retired_node": "Retired tree rejected",
+    "unknown_gateway": "Unknown gateway rejected", "revoked_gateway": "Revoked gateway rejected",
+}
+
+
+def record_security(rej: Rejected, report: dict[str, Any], gw: str | None = None) -> dict[str, Any]:
     node = report.get("node")
     if report.get("raw"):
         try:
             node = protocol.decode(bytes.fromhex(report["raw"]))["node"]
         except ValueError:
             pass
-    ev = {"ts": time.time(), "node": node, "reason": rej.reason, "detail": rej.detail,
+    if not isinstance(node, int):
+        node = None
+    ev = {"ts": time.time(), "node": node, "gw": gw, "reason": rej.reason, "detail": rej.detail,
           "demo": bool(report.get("demo"))}
     with DB_LOCK:
-        DB.execute("INSERT INTO security(ts, node, reason, detail, raw, demo) VALUES(?, ?, ?, ?, ?, ?)",
-                   (ev["ts"], node, rej.reason, rej.detail, report.get("raw"), int(ev["demo"])))
+        DB.execute("INSERT INTO security(ts, node, reason, detail, raw, demo, gw) VALUES(?, ?, ?, ?, ?, ?, ?)",
+                   (ev["ts"], node, rej.reason, rej.detail, report.get("raw"), int(ev["demo"]), gw))
         DB.commit()
     HUB.send_threadsafe({"event": "security", "security": ev})
-    name = NODE_NAMES.get(node, f"node {node}") if isinstance(node, int) else "unknown node"
-    label = {"replay": "Replayed packet rejected", "bad_tag": "Forged packet rejected",
-             "unsigned": "Unsigned packet rejected", "malformed": "Malformed packet rejected"}.get(rej.reason, "Packet rejected")
-    alerts.notify(node if isinstance(node, int) else -1, f"security-{rej.reason}",
+    name = tree_name(node) if node is not None else (gw or "unknown sender")
+    label = REJECT_LABELS.get(rej.reason, "Packet rejected")
+    alerts.notify(node if node is not None else -1, f"security-{rej.reason}",
                   f"{'[demo] ' if ev['demo'] else ''}{label}", f"{name}: {rej.detail}", "high", "lock")
-    print(f"security: {label} ({name}): {rej.detail}")
+    print(f"security: {label} ({name}{', via ' + gw if gw and node is not None else ''}): {rej.detail}")
     return ev
 
 
@@ -301,7 +400,9 @@ def node_summary(node: int) -> dict[str, Any]:
     age = time.time() - row["ts"] if row else None
     return {
         "node": node,
-        "name": NODE_NAMES.get(node, f"Tree {node:02d}"),
+        "name": tree_name(node),
+        "registered": node in TREES and bool(TREES[node]["active"]),
+        "species": (TREES.get(node) or {}).get("species"),
         "online": age is not None and age < OFFLINE_AFTER_S,
         "age_s": age,
         "reports": count,
@@ -339,7 +440,7 @@ LAST_RISK: dict[int, int] = {}
 
 def phone_alerts(r: dict[str, Any]) -> None:
     """Send phone alerts for this report (rate-limited per node and kind in alerts.py)."""
-    node, name = r["node"], NODE_NAMES.get(r["node"], f"Tree {r['node']:02d}")
+    node, name = r["node"], tree_name(r["node"])
     demo = "[demo] " if r.get("demo") else ""
     s = get_settings()
     if r["type"] == "logging_alert" and s["guard_armed"]:
@@ -366,16 +467,18 @@ def phone_alerts(r: dict[str, Any]) -> None:
                           "high", "warning")
 
 
-def accept(report: dict[str, Any], ts: float | None = None) -> dict[str, Any] | None:
-    """Verify, store and push a report. Raises Rejected for a bad packet."""
+def accept(report: dict[str, Any], ts: float | None = None, gw: str | None = None) -> dict[str, Any] | None:
+    """Verify, store and push a report (gw: the registered gateway that relayed it). Raises Rejected for a bad packet."""
     try:
         report = verify(report)
     except Duplicate:
         return None
     except Rejected as rej:
-        record_security(rej, report)
+        record_security(rej, report, gw)
         raise
     report.pop("raw", None)
+    if gw:
+        report["gw"] = gw
     saved = store(report, ts)
     if saved:
         HUB.send_threadsafe({"event": "report", "report": saved})
@@ -384,7 +487,47 @@ def accept(report: dict[str, Any], ts: float | None = None) -> dict[str, Any] | 
 
 
 # ------------------------------------------------------------------ MQTT: the one uplink
-MQTT_STATE: dict[str, Any] = {"connected": False, "gateways": {}}
+MQTT_STATE: dict[str, Any] = {"connected": False}
+
+
+def check_gateway(gw: str, report: dict[str, Any]) -> None:
+    """The broker already checked the gateway's password and that it publishes only under its
+    own name; here the gateway must also be registered and active in the dashboard."""
+    g = get_gateway(gw) if mqtt_logins.is_gateway_id(gw) else None
+    if g is None:
+        rej = Rejected("unknown_gateway", f"{gw} is not a registered gateway", 403)
+    elif not g["active"]:
+        rej = Rejected("revoked_gateway", f"{gw} ({g['name']}) has been revoked", 403)
+    else:
+        return
+    record_security(rej, report, gw)
+    raise rej
+
+
+def count_gateway(gw: str, ok: bool) -> None:
+    with DB_LOCK:
+        DB.execute(f"UPDATE gateways SET last_seen = ?, {'rx = rx' if ok else 'rejected = rejected'} + 1 WHERE id = ?",
+                   (time.time(), gw))
+        DB.commit()
+
+
+def gateway_message(gw: str, kind: str, payload: bytes) -> None:
+    """sylvaecho/<gw>/status (online/offline, retained, last will) and sylvaecho/<gw>/stats (JSON)."""
+    g = get_gateway(gw)
+    if g is None:
+        print(f"mqtt: {kind} from unregistered gateway {gw} ignored")
+        return
+    now = time.time()
+    with DB_LOCK:
+        if kind == "status":
+            st = payload.decode(errors="replace").strip()[:16]
+            DB.execute("UPDATE gateways SET status = ?, status_ts = ?, last_seen = ? WHERE id = ?", (st, now, now, gw))
+        else:
+            DB.execute("UPDATE gateways SET stats = ?, last_seen = ? WHERE id = ?",
+                       (payload.decode(errors="replace")[:1000], now, gw))
+        DB.commit()
+    if kind == "status":
+        HUB.send_threadsafe({"event": "gateway", "gateway": {"id": gw, "status": st}})
 
 
 def start_mqtt() -> None:
@@ -397,22 +540,38 @@ def start_mqtt() -> None:
         if reason.is_failure:
             print(f"mqtt: connect refused: {reason}")
             return
-        c.subscribe("sylvaecho/+/+")
-        print(f"mqtt: subscribed to sylvaecho/+/+ on {MQTT_HOST}:{MQTT_PORT}")
+        c.subscribe("sylvaecho/#")
+        print(f"mqtt: subscribed to sylvaecho/# on {MQTT_HOST}:{MQTT_PORT}")
 
     def on_disconnect(*_a):
         MQTT_STATE["connected"] = False
 
     def on_message(_c, _u, msg):
+        # sylvaecho/<gw>/<node>/<type>  reports;  sylvaecho/<gw>/status, sylvaecho/<gw>/stats
         parts = msg.topic.split("/")
-        if parts[1] == "gateway":          # sylvaecho/gateway/status (online/offline) and /stats
-            if parts[2] == "status":
-                MQTT_STATE["gateways"]["gateway"] = {"status": msg.payload.decode(errors="replace"), "ts": time.time()}
+        if len(parts) == 3 and parts[2] in ("status", "stats"):
+            gateway_message(parts[1], parts[2], msg.payload)
+            return
+        if len(parts) != 4:
+            print(f"mqtt: ignored {msg.topic} (expected sylvaecho/<gateway>/<node>/<type>)")
+            return
+        gw = parts[1]
+        try:
+            report = json.loads(msg.payload)
+            if not isinstance(report, dict):
+                raise ValueError("not a JSON object")
+        except ValueError as e:
+            print(f"mqtt: skipped {msg.topic}: {e}")
             return
         try:
-            accept(json.loads(msg.payload))
+            check_gateway(gw, report)
         except Rejected:
-            pass  # already logged as a security event
+            return  # logged as a security event
+        try:
+            accept(report, gw=gw)
+            count_gateway(gw, True)
+        except Rejected:
+            count_gateway(gw, False)  # already logged as a security event
         except (ValueError, KeyError) as e:
             print(f"mqtt: skipped {msg.topic}: {e}")
 
@@ -429,17 +588,20 @@ def start_mqtt() -> None:
 
 # ------------------------------------------------------------------ demo simulator
 class Sim:
-    """Three trees reporting every few seconds with a 24 h day compressed into 12 min."""
+    """Trees reporting every few seconds with a 24 h day compressed into 12 min (DEMO=1),
+    also used by tools/fake_gateway.py to make sample reports for any registered tree."""
 
     DAY_S = 720.0
 
-    def __init__(self) -> None:
-        self.seq = {n: random.randint(0, 500) for n in NODE_NAMES}
-        self.soc = {1: 82.0, 2: 64.0, 3: 41.0}
-        self.rain_hist = {n: [] for n in NODE_NAMES}  # (ts, mm)
+    def __init__(self, keys: dict[int, bytes] | None = None) -> None:
+        self.keys = keys or {n: demo_key(n) for n in NODE_NAMES}
+        nodes = list(self.keys)
+        self.seq = {n: random.randint(0, 500) for n in nodes}
+        self.soc = {n: {1: 82.0, 2: 64.0, 3: 41.0}.get(n, 76.0) for n in nodes}
+        self.rain_hist = {n: [] for n in nodes}  # (ts, mm)
         self.storm_until = 0.0
-        self.epoch = {n: secrets.randbits(32) for n in NODE_NAMES}  # a fresh "boot" per run
-        self.counter = {n: 0 for n in NODE_NAMES}
+        self.epoch = {n: secrets.randbits(32) for n in nodes}  # a fresh "boot" per run
+        self.counter = {n: 0 for n in nodes}
 
     def hour(self, t: float) -> float:
         return (t % self.DAY_S) / self.DAY_S * 24.0
@@ -463,7 +625,7 @@ class Sim:
         self.soc[node] = max(5.0, min(100.0, self.soc[node] - i_ma * 0.02))
         temp = 22 + 7 * sun + random.uniform(-0.4, 0.4) - (3 if storm else 0)
         soil = min(95, 35 + 25 * (rain_since(1) / 40) + node * 4)
-        tilt_base = {1: 0.3, 2: -0.2, 3: 1.4}[node]
+        tilt_base = {1: 0.3, 2: -0.2, 3: 1.4}.get(node, 0.4)
         saw = random.randint(70, 92) if kind == "logging_alert" else random.randint(0, 8)
         self.seq[node] = (self.seq[node] + 1) % 65536
         return {
@@ -503,7 +665,7 @@ class Sim:
         """Pack and sign like a real node, so the demo goes through the same checks."""
         n = rep["node"]
         self.counter[n] += 1
-        raw = protocol.seal(protocol.pack(rep), demo_key(n), self.epoch[n], self.counter[n])
+        raw = protocol.seal(protocol.pack(rep), self.keys[n], self.epoch[n], self.counter[n])
         return {**rep, "raw": raw.hex()}
 
     def backfill(self) -> None:
@@ -515,7 +677,7 @@ class Sim:
         now = time.time()
         t = now - self.DAY_S
         while t < now:
-            for n in NODE_NAMES:
+            for n in self.keys:
                 store(self.report(n, t), ts=t)
             t += 15.0
 
@@ -523,7 +685,7 @@ class Sim:
         self.backfill()
         while True:
             t = time.time()
-            for n in NODE_NAMES:
+            for n in self.keys:
                 kind = "report"
                 if n == 1 and random.random() < 0.02:
                     kind = "logging_alert"
@@ -555,12 +717,17 @@ def require_user(authorization: str | None = Header(default=None)) -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     HUB.loop = asyncio.get_running_loop()
+    import_old_keys()
+    sync_broker_logins()
     start_mqtt()
     if DEMO:
         threading.Thread(target=Sim().run, daemon=True).start()
         print("demo: simulating 3 trees (DEMO=1), packets signed with public demo keys")
     print(f"uplink: MQTT {MQTT_HOST + ':' + str(MQTT_PORT) + (' (TLS)' if MQTT_TLS else '') if MQTT_HOST else 'off (set MQTT_HOST)'}")
-    print(f"auth: {len(KEYS)} node key(s) loaded from {KEYS_PATH.name}")
+    with DB_LOCK:
+        ngw = DB.execute("SELECT COUNT(*) FROM gateways WHERE active = 1").fetchone()[0]
+    print(f"registry: {sum(1 for t in TREES.values() if t['active'])} tree(s), {ngw} gateway(s); "
+          f"broker logins {'written to ' + MQTT_PASSWD_FILE if MQTT_PASSWD_FILE else 'not managed (MQTT_PASSWD_FILE unset)'}")
     print(f"login: {'password required' if DASH_PASSWORD else 'OFF (set DASH_PASSWORD)'}; "
           f"phone alerts: {'ntfy on' if alerts.enabled() else 'off (set NTFY_URL)'}")
     yield
@@ -606,16 +773,20 @@ def logout(authorization: str | None = Header(default=None)):
 @app.get("/api/security", dependencies=[Depends(require_user)])
 def security(limit: int = 30):
     with DB_LOCK:
-        rows = DB.execute("SELECT ts, node, reason, detail, demo FROM security ORDER BY ts DESC LIMIT ?", (limit,)).fetchall()
+        rows = DB.execute("SELECT ts, node, gw, reason, detail, demo FROM security ORDER BY ts DESC LIMIT ?", (limit,)).fetchall()
         counts = dict(DB.execute("SELECT reason, COUNT(*) FROM security GROUP BY reason").fetchall())
     return {"events": [dict(r) | {"demo": bool(r["demo"])} for r in rows], "counts": counts,
-            "keys": sorted(KEYS), "alerts": {"ntfy": alerts.enabled(), "recent": alerts.sent_log[-10:]}}
+            "keys": sorted(n for n, t in TREES.items() if t["active"]),
+            "alerts": {"ntfy": alerts.enabled(), "recent": alerts.sent_log[-10:]}}
 
 
 @app.get("/api/nodes", dependencies=[Depends(require_user)])
 def nodes():
     with DB_LOCK:
-        ids = [r[0] for r in DB.execute("SELECT DISTINCT node FROM reports ORDER BY node")]
+        ids = {r[0] for r in DB.execute("SELECT DISTINCT node FROM reports")}
+        gws = [dict(r) for r in DB.execute("SELECT id, name, status, last_seen FROM gateways WHERE active = 1 ORDER BY id")]
+    ids |= {n for n, t in TREES.items() if t["active"]}  # registered trees show before their first report
+    ids = sorted(ids)
     return {
         "nodes": [node_summary(n) for n in ids],
         "demo": DEMO,
@@ -625,7 +796,7 @@ def nodes():
         "settings": get_settings(),
         # The one uplink: is this server connected to its MQTT broker, and what did the gateway last say?
         "uplink": {"mqtt": MQTT_STATE["connected"] if MQTT_HOST else None,
-                   "gateway": MQTT_STATE["gateways"].get("gateway")},
+                   "gateways": [{"id": g["id"], "name": g["name"], "online": gateway_online(g)} for g in gws]},
     }
 
 
@@ -686,7 +857,7 @@ def events(limit: int = 30, node: int | None = None):
             continue
         last[key] = r["ts"]
         out.append({"kind": c[0], "title": c[1], "detail": c[2], "node": r["node"],
-                    "name": NODE_NAMES.get(r["node"], f"Tree {r['node']:02d}"), "ts": r["ts"],
+                    "name": tree_name(r["node"]), "ts": r["ts"],
                     "demo": r.get("demo", False)})
         if len(out) >= limit:
             break
@@ -697,11 +868,214 @@ def events(limit: int = 30, node: int | None = None):
     for e in sec:
         if node and e["node"] != node:
             continue
-        out.append({"kind": "security", "title": {"replay": "Replay blocked", "bad_tag": "Forgery blocked"}.get(e["reason"], "Packet blocked"),
-                    "detail": e["detail"], "node": e["node"], "name": NODE_NAMES.get(e["node"], f"node {e['node']}"),
+        out.append({"kind": "security", "title": {"replay": "Replay blocked", "bad_tag": "Forgery blocked",
+                                                  "unknown_gateway": "Unknown gateway blocked",
+                                                  "revoked_gateway": "Revoked gateway blocked",
+                                                  "unregistered_node": "Unregistered tree blocked"}.get(e["reason"], "Packet blocked"),
+                    "detail": e["detail"], "node": e["node"], "name": tree_name(e["node"]) if e["node"] is not None else "network",
                     "ts": e["ts"], "demo": bool(e["demo"])})
     out.sort(key=lambda x: -x["ts"])
     return {"events": out[:limit]}
+
+
+# ------------------------------------------------------------------ registry API
+def public_tree(t: dict[str, Any]) -> dict[str, Any]:
+    out = {k: t[k] for k in ("node", "name", "species", "lat", "lon", "notes", "created")}
+    out |= {"active": bool(t["active"]), "demo": bool(t["demo"]),
+            "key_id": hashlib.sha256(bytes.fromhex(t["key"])).hexdigest()[:8]}  # to tell keys apart, not the key
+    return out
+
+
+def public_gateway(g: dict[str, Any]) -> dict[str, Any]:
+    out = {k: g[k] for k in ("id", "mac", "name", "location", "created", "last_seen", "status", "rx", "rejected")}
+    out["active"] = bool(g["active"])
+    out["online"] = bool(g["active"]) and gateway_online(g)
+    try:
+        out["stats"] = json.loads(g["stats"]) if g["stats"] else None
+    except ValueError:
+        out["stats"] = None
+    return out
+
+
+def node_config(node: int, key: str) -> str:
+    return (f"# Firmware/src/config.h\n#define NODE_ID                 0x{node:04X}\n"
+            f"# Firmware/secrets.conf\nCONFIG_SYLVAECHO_AUTH_KEY=\"{key}\"\n")
+
+
+def gateway_config(gw: str, password: str) -> str:
+    return (f"# Gateway_zephyr/secrets.conf (the gateway logs in as {gw}, from its own Wi-Fi MAC)\n"
+            f"CONFIG_GW_MQTT_HOST=\"{PUBLIC_MQTT_HOST}\"\nCONFIG_GW_MQTT_PORT={PUBLIC_MQTT_PORT}\n"
+            f"CONFIG_GW_MQTT_USER=\"{gw}\"\nCONFIG_GW_MQTT_PASS=\"{password}\"\n")
+
+
+class TreeIn(BaseModel):
+    node: int = Field(ge=1, le=65535)
+    name: str = Field(min_length=1, max_length=40)
+    species: str | None = Field(default=None, max_length=60)
+    lat: float | None = Field(default=None, ge=-90, le=90)
+    lon: float | None = Field(default=None, ge=-180, le=180)
+    notes: str | None = Field(default=None, max_length=300)
+    key: str | None = Field(default=None, description="64 hex digits; a new key is made when empty")
+
+
+class TreePatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=40)
+    species: str | None = Field(default=None, max_length=60)
+    lat: float | None = Field(default=None, ge=-90, le=90)
+    lon: float | None = Field(default=None, ge=-180, le=180)
+    notes: str | None = Field(default=None, max_length=300)
+    active: bool | None = None
+
+
+class GatewayIn(BaseModel):
+    mac: str = Field(min_length=12, max_length=20)
+    name: str = Field(min_length=1, max_length=40)
+    location: str | None = Field(default=None, max_length=80)
+
+
+class GatewayPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=40)
+    location: str | None = Field(default=None, max_length=80)
+    active: bool | None = None
+
+
+@app.get("/api/registry", dependencies=[Depends(require_user)])
+def registry():
+    with DB_LOCK:
+        gws = [dict(r) for r in DB.execute("SELECT * FROM gateways ORDER BY created")]
+    return {
+        "trees": [public_tree(t) for t in sorted(TREES.values(), key=lambda t: t["node"])],
+        "gateways": [public_gateway(g) for g in gws],
+        "broker": {"host": PUBLIC_MQTT_HOST, "port": PUBLIC_MQTT_PORT, "managed": bool(MQTT_PASSWD_FILE),
+                   "connected": MQTT_STATE["connected"] if MQTT_HOST else None},
+    }
+
+
+@app.post("/api/trees", dependencies=[Depends(require_user)])
+async def tree_add(body: TreeIn):
+    if body.node in TREES:
+        raise HTTPException(409, f"node {body.node} is already registered ({TREES[body.node]['name']})")
+    if body.key:
+        try:
+            key = bytes.fromhex(body.key.strip())
+        except ValueError:
+            key = b""
+        if len(key) != 32:
+            raise HTTPException(422, "key must be 64 hex digits")
+    else:
+        key = secrets.token_bytes(32)
+    add_tree(body.node, body.name.strip(), key, species=body.species, lat=body.lat, lon=body.lon, notes=body.notes)
+    load_trees()
+    await HUB.send({"event": "registry"})
+    print(f"registry: tree {body.node} '{body.name}' registered")
+    return {"tree": public_tree(TREES[body.node]), "key": key.hex(), "config": node_config(body.node, key.hex())}
+
+
+@app.patch("/api/trees/{node}", dependencies=[Depends(require_user)])
+async def tree_edit(node: int, body: TreePatch):
+    if node not in TREES:
+        raise HTTPException(404, "no such tree")
+    patch = body.model_dump(exclude_unset=True)
+    if "active" in patch:
+        patch["active"] = int(bool(patch["active"]))
+    if patch:
+        with DB_LOCK:
+            DB.execute(f"UPDATE trees SET {', '.join(k + ' = ?' for k in patch)} WHERE node = ?", (*patch.values(), node))
+            DB.commit()
+        load_trees()
+        await HUB.send({"event": "registry"})
+    return {"tree": public_tree(TREES[node])}
+
+
+@app.post("/api/trees/{node}/key", dependencies=[Depends(require_user)])
+async def tree_new_key(node: int):
+    """A new signing key (the old one stops working at once): flash it into the node."""
+    if node not in TREES:
+        raise HTTPException(404, "no such tree")
+    key = secrets.token_bytes(32)
+    with DB_LOCK:
+        DB.execute("UPDATE trees SET key = ?, demo = 0 WHERE node = ?", (key.hex(), node))
+        DB.commit()
+    load_trees()
+    return {"tree": public_tree(TREES[node]), "key": key.hex(), "config": node_config(node, key.hex())}
+
+
+@app.delete("/api/trees/{node}", dependencies=[Depends(require_user)])
+async def tree_delete(node: int, purge: bool = False):
+    """Remove a tree from the registry; purge=true also deletes its reports (for test trees)."""
+    if node not in TREES:
+        raise HTTPException(404, "no such tree")
+    with DB_LOCK:
+        DB.execute("DELETE FROM trees WHERE node = ?", (node,))
+        DB.execute("DELETE FROM auth_state WHERE node = ?", (node,))
+        if purge:
+            DB.execute("DELETE FROM reports WHERE node = ?", (node,))
+            DB.execute("DELETE FROM auth_epochs WHERE node = ?", (node,))
+        DB.commit()
+    load_trees()
+    await HUB.send({"event": "registry"})
+    return {"ok": True}
+
+
+@app.post("/api/gateways", dependencies=[Depends(require_user)])
+async def gateway_add(body: GatewayIn):
+    try:
+        mac = mqtt_logins.normalize_mac(body.mac)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    gw = mqtt_logins.gateway_id(mac)
+    if get_gateway(gw):
+        raise HTTPException(409, f"{mac} is already registered as {gw}")
+    password = secrets.token_urlsafe(24)
+    with DB_LOCK:
+        DB.execute("INSERT INTO gateways(id, mac, name, location, pw_hash, active, created) VALUES(?, ?, ?, ?, ?, 1, ?)",
+                   (gw, mac, body.name.strip(), body.location, mqtt_logins.hash_password(password), time.time()))
+        DB.commit()
+    sync_broker_logins()
+    await HUB.send({"event": "registry"})
+    print(f"registry: gateway {gw} ({mac}) '{body.name}' registered")
+    return {"gateway": public_gateway(get_gateway(gw)), "password": password, "config": gateway_config(gw, password)}
+
+
+@app.patch("/api/gateways/{gw}", dependencies=[Depends(require_user)])
+async def gateway_edit(gw: str, body: GatewayPatch):
+    if not get_gateway(gw):
+        raise HTTPException(404, "no such gateway")
+    patch = body.model_dump(exclude_unset=True)
+    if "active" in patch:
+        patch["active"] = int(bool(patch["active"]))
+    if patch:
+        with DB_LOCK:
+            DB.execute(f"UPDATE gateways SET {', '.join(k + ' = ?' for k in patch)} WHERE id = ?", (*patch.values(), gw))
+            DB.commit()
+        if "active" in patch:
+            sync_broker_logins()  # a revoked gateway loses its broker login
+        await HUB.send({"event": "registry"})
+    return {"gateway": public_gateway(get_gateway(gw))}
+
+
+@app.post("/api/gateways/{gw}/password", dependencies=[Depends(require_user)])
+async def gateway_new_password(gw: str):
+    if not get_gateway(gw):
+        raise HTTPException(404, "no such gateway")
+    password = secrets.token_urlsafe(24)
+    with DB_LOCK:
+        DB.execute("UPDATE gateways SET pw_hash = ? WHERE id = ?", (mqtt_logins.hash_password(password), gw))
+        DB.commit()
+    sync_broker_logins()
+    return {"gateway": public_gateway(get_gateway(gw)), "password": password, "config": gateway_config(gw, password)}
+
+
+@app.delete("/api/gateways/{gw}", dependencies=[Depends(require_user)])
+async def gateway_delete(gw: str):
+    if not get_gateway(gw):
+        raise HTTPException(404, "no such gateway")
+    with DB_LOCK:
+        DB.execute("DELETE FROM gateways WHERE id = ?", (gw,))
+        DB.commit()
+    sync_broker_logins()
+    await HUB.send({"event": "registry"})
+    return {"ok": True}
 
 
 class SettingsPatch(BaseModel):

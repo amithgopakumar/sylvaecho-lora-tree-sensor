@@ -35,9 +35,58 @@ export type Report = {
   demo?: boolean;
   verified?: boolean;
   auth?: { epoch: number; counter: number };
+  gw?: string; /* the registered gateway that relayed it */
 };
 
-export type SecurityEvent = { ts: number; node: number | null; reason: string; detail: string; demo: boolean };
+export type SecurityEvent = { ts: number; node: number | null; gw?: string | null; reason: string; detail: string; demo: boolean };
+
+/* Registry: trees (node id + signing key) and gateways (Wi-Fi MAC + broker login). */
+export type Tree = {
+  node: number;
+  name: string;
+  species: string | null;
+  lat: number | null;
+  lon: number | null;
+  notes: string | null;
+  created: number;
+  active: boolean;
+  demo: boolean;
+  key_id: string;
+};
+
+export type Gateway = {
+  id: string; /* gw-<12 hex digits of the MAC>: its MQTT user name */
+  mac: string;
+  name: string;
+  location: string | null;
+  created: number;
+  last_seen: number | null;
+  status: string | null;
+  rx: number;
+  rejected: number;
+  active: boolean;
+  online: boolean;
+  stats: Record<string, number | string> | null;
+};
+
+export type Registry = {
+  trees: Tree[];
+  gateways: Gateway[];
+  broker: { host: string; port: number; managed: boolean; connected: boolean | null };
+};
+
+export type GatewayBrief = { id: string; name: string; online: boolean };
+
+export const REJECT_LABELS: Record<string, string> = {
+  replay: "Replayed packet blocked",
+  bad_tag: "Forged packet blocked",
+  unsigned: "Unsigned packet blocked",
+  malformed: "Malformed packet blocked",
+  unregistered_node: "Unregistered tree blocked",
+  retired_node: "Retired tree blocked",
+  unknown_gateway: "Unknown gateway blocked",
+  revoked_gateway: "Revoked gateway blocked",
+};
 
 export type NodeSummary = {
   node: number;
@@ -47,6 +96,8 @@ export type NodeSummary = {
   reports: number;
   latest: Report | null;
   latest_sc1: Report | null;
+  registered?: boolean;
+  species?: string | null;
 };
 
 export type Settings = {
@@ -105,6 +156,22 @@ export async function putSettings(patch: Partial<Settings>): Promise<Settings> {
   if (r.status === 401) throw new AuthError("login required");
   if (!r.ok) throw new Error(`settings: ${r.status}`);
   return r.json();
+}
+
+/** POST/PATCH/DELETE to the API. Throws with the server's message on an error. */
+export async function send<T>(method: "POST" | "PATCH" | "DELETE", path: string, body?: unknown): Promise<T> {
+  const r = await fetch(`${API}${path}`, {
+    method, headers: headers(body !== undefined), body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (r.status === 401) throw new AuthError("login required");
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const d = (data as { detail?: unknown }).detail;
+    const msg = Array.isArray(d) ? d.map((x: { loc?: unknown[]; msg?: string }) => `${x.loc?.slice(-1)[0] ?? ""}: ${x.msg}`).join("; ")
+      : typeof d === "string" ? d : `${r.status}`;
+    throw new Error(msg);
+  }
+  return data as T;
 }
 
 export async function getSession(): Promise<{ auth_required: boolean; ok: boolean }> {

@@ -4,7 +4,10 @@ publish each one over MQTT the way an attacker with broker access would, and
 show the server rejecting every one (read back from /api/security).
 
     .venv/bin/python tools/attack_test.py --node 1 [--url http://localhost:8000] [--password ...]
-                                          [--mqtt-host localhost --mqtt-port 1883 --mqtt-user ... --mqtt-pass ... --tls --ca ca.pem]
+                                          --mqtt-user gw-<mac> --mqtt-pass ... [--mqtt-host localhost --mqtt-port 1883 --tls --ca ca.pem]
+
+The attacker is given a registered gateway's broker login (the worst case: a stolen gateway),
+and publishes under that gateway's topic, sylvaecho/<gw>/<node>/report.
 
 It takes the node's last accepted packet (what an attacker could record over the
 air) and publishes:
@@ -26,7 +29,7 @@ p.add_argument("--url", default="http://localhost:8000")
 p.add_argument("--password", default="")
 p.add_argument("--mqtt-host", default="localhost")
 p.add_argument("--mqtt-port", type=int, default=1883)
-p.add_argument("--mqtt-user", default="")
+p.add_argument("--mqtt-user", required=True, help="a registered gateway's login, gw-<mac>")
 p.add_argument("--mqtt-pass", default="")
 p.add_argument("--tls", action="store_true")
 p.add_argument("--ca", default="", help="CA file for --tls (default: system CAs)")
@@ -71,18 +74,24 @@ tests = [
     ("forge a chainsaw alert (2 bytes changed)", bytes(forged), "bad_tag"),
     ("strip the signature", bytes(stripped), "unsigned"),
 ]
-c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="attacker")
-if a.mqtt_user:
-    c.username_pw_set(a.mqtt_user, a.mqtt_pass)
+c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=a.mqtt_user)
+c.username_pw_set(a.mqtt_user, a.mqtt_pass)
 if a.tls:
-    c.tls_set(ca_certs=a.ca or None)
+    ca = a.ca or None
+    if ca is None:
+        try:
+            import certifi  # the system's CAs are not always set up for Python on macOS
+            ca = certifi.where()
+        except ImportError:
+            pass
+    c.tls_set(ca_certs=ca)
 c.connect(a.mqtt_host, a.mqtt_port)
 c.loop_start()
 ok = True
 for name, data, want in tests:
     _, before = call("GET", "/api/security?limit=50", token=session)
     seen = {(e.get("ts"), e.get("reason")) for e in before.get("events", before if isinstance(before, list) else [])}
-    c.publish(f"sylvaecho/{a.node}/report", json.dumps({"node": a.node, "raw": data.hex(), "rssi": -95, "snr": 4.0}), qos=1).wait_for_publish(5)
+    c.publish(f"sylvaecho/{a.mqtt_user}/{a.node}/report", json.dumps({"node": a.node, "raw": data.hex(), "rssi": -95, "snr": 4.0}), qos=1).wait_for_publish(5)
     got = None
     for _ in range(30):
         time.sleep(0.2)

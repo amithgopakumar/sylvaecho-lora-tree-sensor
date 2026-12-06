@@ -379,3 +379,62 @@ svg { display: block; }
 .login button:disabled { opacity: 0.5; cursor: default; }
 .signout { margin-left: 0.8rem; padding: 0.3rem 1rem; border-radius: 99rem; background: rgba(255, 255, 255, 0.14); font-size: 1.15rem; font-weight: 600; }
 .cam .tl svg { width: 1.4rem; height: 1.4rem; margin-left: 0.4rem; color: var(--m2); }
+
+/* ------------------------------------------------- devices (registry) */
+.devices { position: fixed; inset: 0; z-index: 15; display: grid; place-items: center; background: rgba(8, 14, 8, 0.45); animation: fade 0.3s var(--out); user-select: text; -webkit-user-select: text; }
+@keyframes fade { from { opacity: 0; } }
+.dev { position: relative; width: min(118rem, 94vw); max-height: 88vh; overflow: auto; border-radius: 3.6rem; padding: 2.8rem 3rem 3rem; animation: fly 0.7s var(--out) both; }
+.dev-hd { display: flex; justify-content: space-between; align-items: flex-start; gap: 2rem; margin-bottom: 2rem; }
+.dev-hd .t { font-size: 2.6rem; font-weight: 700; }
+.dev-hd .s { font-size: 1.35rem; color: var(--muted); margin-top: 0.4rem; }
+.dev-hd .s b { color: #fff; font-weight: 600; }
+.dev .round { width: 4.4rem; height: 4.4rem; border-radius: 50%; background: rgba(255, 255, 255, 0.14); display: grid; place-items: center; flex: none; }
+.dev .round svg { width: 2rem; height: 2rem; }
+.dev-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 2.4rem; }
+.dev-cols > section { min-width: 0; }
+.dev h3 { display: flex; align-items: center; gap: 0.8rem; font-size: 1.7rem; font-weight: 700; margin-bottom: 1.2rem; }
+.dev h3 svg { width: 2.2rem; height: 2.2rem; color: var(--m2); }
+.dev h3 small { font-size: 1.2rem; font-weight: 500; color: var(--muted); margin-left: auto; }
+.dev .list { display: flex; flex-direction: column; gap: 0.8rem; min-height: 6rem; }
+.dev .empty { font-size: 1.3rem; color: var(--muted); padding: 1.4rem 1.6rem; border: 1px dashed rgba(255, 255, 255, 0.22); border-radius: 1.8rem; }
+.dev .row { display: flex; align-items: center; gap: 1.2rem; padding: 1.2rem 1.4rem; border-radius: 1.8rem; background: var(--card); border: 1px solid var(--card-b); }
+.dev .row.off { opacity: 0.55; }
+.dev .led { width: 1rem; height: 1rem; border-radius: 50%; background: #9aa39a; flex: none; }
+.dev .led.on { background: var(--m2); box-shadow: 0 0 1rem var(--m2); }
+.dev .info { flex: 1; min-width: 0; }
+.dev .info .n { font-size: 1.5rem; font-weight: 700; display: flex; gap: 0.8rem; align-items: center; }
+.dev .info em { font-style: normal; font-size: 1.05rem; font-weight: 600; padding: 0.1rem 0.8rem; border-radius: 99rem; background: rgba(255, 178, 94, 0.25); color: #ffd9b0; }
+.dev .info .m { font-size: 1.2rem; color: var(--muted); margin-top: 0.2rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dev .info code, .dev .secret code { font-family: ui-monospace, Menlo, monospace; }
+.dev .acts { display: flex; gap: 0.4rem; flex: none; }
+.dev .acts button { height: 3.4rem; min-width: 3.4rem; border-radius: 99rem; background: rgba(255, 255, 255, 0.1); display: grid; place-items: center; padding: 0 0.9rem; font-size: 1.2rem; font-weight: 600; }
+.dev .acts button:hover { background: rgba(255, 255, 255, 0.2); }
+.dev .acts button svg { width: 1.7rem; height: 1.7rem; }
+.dev .acts button:disabled { opacity: 0.4; cursor: default; }
+.dev .add { margin-top: 1.4rem; display: flex; flex-direction: column; gap: 0.8rem; padding: 1.4rem; border-radius: 2rem; background: rgba(255, 255, 255, 0.05); }
+.dev .add .fl { font-size: 1.25rem; font-weight: 700; color: var(--m1); letter-spacing: 0.02em; }
+.dev .add .two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.8rem; }
+.dev .add input { width: 100%; height: 4.2rem; border-radius: 99rem; border: 1px solid rgba(255, 255, 255, 0.22); background: rgba(255, 255, 255, 0.08); color: #fff; font: inherit; font-size: 1.35rem; padding: 0 1.6rem; outline: none; min-width: 0; }
+.dev .add input::placeholder { color: rgba(255, 255, 255, 0.45); }
+.dev .add input:focus { border-color: var(--m2); box-shadow: 0 0 0 0.3rem rgba(126, 232, 208, 0.2); }
+.dev .add input.bad { border-color: var(--alert); }
+.dev .add .err { color: #ffc2b3; font-size: 1.25rem; }
+.dev .add button { height: 4.4rem; border-radius: 99rem; background: var(--grad); color: var(--ink); font-weight: 700; font-size: 1.4rem; display: flex; align-items: center; justify-content: center; gap: 0.6rem; }
+.dev .add button svg { width: 1.8rem; height: 1.8rem; }
+.dev .add button:disabled { opacity: 0.5; cursor: default; }
+.dev .secret { position: absolute; inset: 0; border-radius: inherit; background: rgba(22, 32, 24, 0.94); padding: 3.2rem; display: flex; flex-direction: column; gap: 0.9rem; animation: fade 0.25s var(--out); overflow: auto; }
+.dev .secret .t { display: flex; align-items: center; gap: 1rem; font-size: 2.2rem; font-weight: 700; }
+.dev .secret .t svg { width: 2.6rem; height: 2.6rem; color: var(--m1); }
+.dev .secret .warn { font-size: 1.35rem; color: #ffd9b0; background: rgba(255, 178, 94, 0.14); border-radius: 1.4rem; padding: 1rem 1.4rem; }
+.dev .secret label { font-size: 1.2rem; font-weight: 700; color: var(--muted); margin-top: 0.6rem; }
+.dev .secret .val { display: flex; align-items: flex-start; gap: 1rem; background: rgba(0, 0, 0, 0.3); border: 1px solid var(--card-b); border-radius: 1.4rem; padding: 1.2rem 1.4rem; }
+.dev .secret .val code, .dev .secret .val pre { flex: 1; min-width: 0; font-family: ui-monospace, Menlo, monospace; font-size: 1.35rem; word-break: break-all; white-space: pre-wrap; color: var(--m1); }
+.dev .secret .val button { width: 3.4rem; height: 3.4rem; border-radius: 50%; background: rgba(255, 255, 255, 0.14); display: grid; place-items: center; flex: none; }
+.dev .secret .val button svg { width: 1.7rem; height: 1.7rem; }
+.dev .secret .s { font-size: 1.3rem; color: var(--muted); }
+.dev .secret .done { align-self: flex-start; margin-top: 0.8rem; height: 4.6rem; padding: 0 2.6rem; border-radius: 99rem; background: var(--grad); color: var(--ink); font-weight: 700; font-size: 1.45rem; }
+@media (max-width: 900px) {
+  .devices { place-items: start center; padding: 2rem 0; overflow-y: auto; }
+  .dev { max-height: none; padding: 2rem; border-radius: 2.8rem; }
+  .dev-cols { grid-template-columns: minmax(0, 1fr); }
+}

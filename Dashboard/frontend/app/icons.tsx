@@ -29,3 +29,8 @@ export const Check = () => <I><path d="m5 12.5 4.5 4.5L19 7.5" /></I>;
 export const Bang = () => <I><path d="M12 6v8M12 18h0" /></I>;
 export const Sun = () => <I><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></I>;
 export const Moon = () => <I><path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z" /></I>;
+export const Antenna = () => <I><circle cx="12" cy="10" r="1.6" /><path d="M12 11.6V21M9 21h6" /><path d="M8.5 6.5a5 5 0 0 0 0 7M15.5 6.5a5 5 0 0 1 0 7M5.7 3.7a9 9 0 0 0 0 12.6M18.3 3.7a9 9 0 0 1 0 12.6" /></I>;
+export const Copy = () => <I><rect x="8" y="8" width="12" height="12" rx="2.5" /><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" /></I>;
+export const Key = () => <I><circle cx="8" cy="15" r="4" /><path d="m11 12 8-8M16 7l2 2M14 9l2 2" /></I>;
+export const Trash = () => <I><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" /></I>;
+export const Close = () => <I><path d="M6 6l12 12M18 6 6 18" /></I>;

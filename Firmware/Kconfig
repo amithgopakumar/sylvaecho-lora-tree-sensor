@@ -5,9 +5,9 @@ config SYLVAECHO_AUTH_KEY
 	default ""
 	help
 	  32-byte HMAC-SHA256 key, as 64 hex digits. Put it in secrets.conf,
-	  never in git, and register the same key for this node on the
-	  dashboard server (Dashboard/backend/keys.json). Empty = reports are
-	  sent unsigned.
+	  never in git. The Canopy dashboard makes it when the tree is
+	  registered (+ > Register a tree). Empty = reports are sent unsigned,
+	  and the server rejects them.
 
 config SYLVAECHO_REPORT_INTERVAL_S
 	int "Seconds between scheduled reports (biodiversity window)"

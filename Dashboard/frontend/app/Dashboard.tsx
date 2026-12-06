@@ -1,11 +1,12 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Devices from "./Devices";
 import * as Ic from "./icons";
 import {
-  AuthError, ago, clamp, getJSON, getSession, getToken, hhmm, hourLabel, hourOf, login, logout, nightness,
+  AuthError, REJECT_LABELS, ago, clamp, getJSON, getSession, getToken, hhmm, hourLabel, hourOf, login, logout, nightness,
   putSettings, sampleAt, wsURL,
-  type EventItem, type NodeSummary, type Report, type Settings,
+  type EventItem, type GatewayBrief, type NodeSummary, type Report, type Settings,
 } from "./lib";
 
 /* ------------------------------------------------------------ metrics */
@@ -113,6 +114,8 @@ export default function Dashboard() {
   const [dayS, setDayS] = useState(86400);
   const [demo, setDemo] = useState(false);
   const [broker, setBroker] = useState<boolean | null>(null); /* server connected to its MQTT broker? null = MQTT off */
+  const [gateways, setGateways] = useState<GatewayBrief[]>([]);
+  const [devOpen, setDevOpen] = useState(false);
   const [online, setOnline] = useState<boolean | null>(null);
   const [now, setNow] = useState(() => Date.now() / 1000);
   const [authState, setAuthState] = useState<"checking" | "login" | "ok">("checking");
@@ -148,6 +151,9 @@ export default function Dashboard() {
   settingsRef.current = settings;
   const mutedRef = useRef(muted);
   mutedRef.current = muted;
+  const nodesRef = useRef(nodes);
+  nodesRef.current = nodes;
+  const nameOf = (node: number | null) => nodesRef.current.find((n) => n.node === node)?.name ?? (node == null ? "network" : `node ${node}`);
 
   const rec = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("rec");
 
@@ -162,10 +168,11 @@ export default function Dashboard() {
   /* --------------------------------------------------------- loading */
   const loadNodes = useCallback(async () => {
     try {
-      const d = await getJSON<{ nodes: NodeSummary[]; demo: boolean; day_s: number; settings: Settings; server_time: number; uplink?: { mqtt: boolean | null } }>("/api/nodes");
+      const d = await getJSON<{ nodes: NodeSummary[]; demo: boolean; day_s: number; settings: Settings; server_time: number; uplink?: { mqtt: boolean | null; gateways?: GatewayBrief[] } }>("/api/nodes");
       setNodes(d.nodes);
       setDemo(d.demo);
       setBroker(d.uplink?.mqtt ?? null);
+      setGateways(d.uplink?.gateways ?? []);
       setDayS(d.day_s);
       setSettings(d.settings);
       setOnline(true);
@@ -234,10 +241,11 @@ export default function Dashboard() {
       ws.onmessage = (m) => {
         const msg = JSON.parse(m.data);
         if (msg.event === "settings") setSettings(msg.settings);
+        if (msg.event === "registry" || msg.event === "gateway") { loadNodes(); return; }
         if (msg.event === "security") {
-          const ev = msg.security as { node: number | null; reason: string; detail: string };
-          const label = ({ replay: "Replayed packet blocked", bad_tag: "Forged packet blocked", unsigned: "Unsigned packet blocked" } as Record<string, string>)[ev.reason] ?? "Packet blocked";
-          say(`${label} · ${ev.node === 1 ? "Teak Ridge" : ev.node === 2 ? "Rosewood Bend" : ev.node === 3 ? "Laurel Slope" : `node ${ev.node}`}`, true);
+          const ev = msg.security as { node: number | null; gw?: string | null; reason: string; detail: string };
+          const label = REJECT_LABELS[ev.reason] ?? "Packet blocked";
+          say(`${label} · ${ev.node == null ? ev.gw ?? "network" : nameOf(ev.node)}`, true);
           loadEvents();
           return;
         }
@@ -248,7 +256,7 @@ export default function Dashboard() {
         if (r.type === "logging_alert" && settingsRef.current?.guard_armed) {
           setAlarmUntil(Date.now() + 120000);
           loadEvents();
-          if (!mutedRef.current) say(`Chainsaw confirmed at ${r.node === 1 ? "Teak Ridge" : `node ${r.node}`}`, true);
+          if (!mutedRef.current) say(`Chainsaw confirmed at ${nameOf(r.node)}`, true);
         }
       };
       ws.onclose = (ev) => {
@@ -260,6 +268,7 @@ export default function Dashboard() {
     };
     open();
     return () => { clearTimeout(retry); clearInterval(ping); if (ws) { ws.onclose = null; ws.close(); } };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadNodes, loadEvents, say, authState]);
 
   /* ---------------------------------------------------------- intro */
@@ -509,6 +518,11 @@ export default function Dashboard() {
           <div className="brand"><i><Ic.Leaf /></i><div>SylvaEcho<small>Canopy · forest guardian</small></div></div>
           <div className={`mode glass ${online && broker !== false ? "" : "off"}`}>
             <span className="dot" />{online === false ? "Backend offline" : demo ? "Demo data" : broker === false ? "MQTT broker offline" : "Live · MQTT"}
+            {online && !demo && broker !== null && (
+              <button className="signout" onClick={() => setDevOpen(true)} title="Gateways">
+                {gateways.filter((g) => g.online).length}/{gateways.length} gateway{gateways.length === 1 ? "" : "s"}
+              </button>
+            )}
             {authRequired && <button className="signout" onClick={async () => { await logout(); setAuthState("login"); }}>Sign out</button>}
           </div>
 
@@ -524,7 +538,7 @@ export default function Dashboard() {
                 </button>
               );
             })}
-            <button className="tab add" aria-label="Add node" onClick={() => say("New nodes appear here as soon as the gateway hears them")}><Ic.Plus /></button>
+            <button className="tab add" aria-label="Devices: register trees and gateways" title="Register trees and gateways" onClick={() => setDevOpen(true)}><Ic.Plus /></button>
           </nav>
 
           <div className="rail glass">
@@ -552,7 +566,8 @@ export default function Dashboard() {
               <div className="bl">
                 <div className="t"><span className="roll" key={`n${swap}`}>{focus ? focus.name : "All trees"}</span></div>
                 <div className="s">
-                  {focus && rep ? `Node ${String(focus.node).padStart(2, "0")} · ${rep.rssi} dBm · SNR ${rep.snr} · ${ago(focus.age_s)}`
+                  {focus && !rep ? `Node ${String(focus.node).padStart(2, "0")} · registered, waiting for its first report`
+                    : focus && rep ? `Node ${String(focus.node).padStart(2, "0")} · ${rep.rssi} dBm · SNR ${rep.snr} · ${ago(focus.age_s)}${rep.gw ? ` · via ${rep.gw}` : ""}`
                     : `${nodes.length} nodes · soundscape from the trunk microphones`}
                 </div>
               </div>
@@ -715,6 +730,11 @@ export default function Dashboard() {
           {online === false && <div className="banner">Start the backend: <code>cd Dashboard/backend &amp;&amp; MQTT_HOST=localhost .venv/bin/uvicorn app:app</code> (or <code>DEMO=1</code> for simulated trees)</div>}
         </div>
       </div>
+
+      {devOpen && authState === "ok" && (
+        <Devices nodes={nodes} say={say} onClose={() => setDevOpen(false)} onChange={loadNodes}
+          onAuth={() => { setDevOpen(false); setAuthState("login"); }} />
+      )}
 
       <div className={`toast glass ${toast ? "show" : ""} ${toast?.warn ? "warn" : ""}`} role="status">
         <span className="ok">{toast?.warn ? <Ic.Bang /> : <Ic.Check />}</span>{toast?.msg}
