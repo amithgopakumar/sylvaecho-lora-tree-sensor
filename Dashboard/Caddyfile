@@ -1,29 +1,29 @@
 # HTTPS for the Canopy dashboard: one address for the web app, the API and the live socket.
 #
-#   Local test:  caddy run --config Dashboard/Caddyfile           -> https://localhost
-#                (Caddy's own local certificate; run `caddy trust` once so the browser accepts it)
-#   On a server: SITE=canopy.example.org caddy run --config Dashboard/Caddyfile
-#                (real certificate from Let's Encrypt: the domain must point here, ports 80 and 443 open)
+#   On the server: docker-compose.yml runs this with SITE from Dashboard/.env, and Caddy gets
+#                  a real certificate from Let's Encrypt (the domain must point at the server,
+#                  ports 80 and 443 open). The mosquitto container uses the same certificate
+#                  for the gateways' MQTT port 8883.
+#   Local test:    caddy run --config Dashboard/Caddyfile   -> https://localhost
+#                  (Caddy's own local certificate; run `caddy trust` once so the browser accepts it)
 #
-# Build the front end with NEXT_PUBLIC_API=same-origin so it calls /api and /ws on this address,
-# and start the backend with DASH_PASSWORD set. Reports do not come through here: gateways publish
-# over MQTT to the broker on port 8883 (TLS), and the backend reads them from the local broker.
-# Dashboard/deploy/setup_server.sh sets all of this up on a cloud server.
+# Reports do not come through here: gateways publish over MQTT (TLS, port 8883).
 
 {$SITE:localhost} {
 	encode gzip
 
 	@api path /api/* /ws
 	handle @api {
-		reverse_proxy 127.0.0.1:8000
+		reverse_proxy {$API_UPSTREAM:127.0.0.1:8000}
 	}
 	handle {
-		reverse_proxy 127.0.0.1:3000
+		reverse_proxy {$WEB_UPSTREAM:127.0.0.1:3000}
 	}
 
 	header {
 		Strict-Transport-Security "max-age=31536000"
 		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
 		Referrer-Policy "no-referrer"
 		-Server
 	}

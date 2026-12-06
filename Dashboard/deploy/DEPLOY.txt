@@ -1,56 +1,77 @@
-SylvaEcho Canopy: from a laptop test to a cloud server
-=====================================================
+SylvaEcho Canopy: the cloud server
+==================================
 
 How reports travel (one uplink, MQTT)
 
-  tree node --LoRa--> gateway --MQTT over Wi-Fi--> broker --> Canopy server --WebSocket--> browsers
-                                (TLS, port 8883)  (Mosquitto)  (FastAPI+SQLite)        (laptop, phone)
+  tree node --LoRa--> gateway --MQTT over TLS, port 8883--> Mosquitto --> Canopy server --> browsers
+                       (logs in as gw-<its Wi-Fi MAC>)                    (FastAPI)      (HTTPS, Caddy)
 
-Every report is signed by the node (HMAC-SHA256 + counter); the server rejects
-unsigned, forged and replayed packets whatever path they take.
-
-
-1. Test on a laptop (now)
-
-  brew install mosquitto            (or apt install mosquitto)
-  mosquitto -p 1883                 (plain, local network only)
-
-  cd Dashboard/backend
-  .venv/bin/python tools/fake_gateway.py --print-demo-keys > /tmp/demo_keys.json
-  MQTT_HOST=localhost KEYS_PATH=/tmp/demo_keys.json .venv/bin/uvicorn app:app --port 8000
-  .venv/bin/python tools/fake_gateway.py --host localhost        (stand-in gateway)
-  cd ../frontend && npm run dev                                  (http://localhost:3000)
-
-  A real gateway: secrets.h with MQTT_HOST "<laptop IP>", MQTT_PORT 1883, MQTT_TLS 0.
-  (DEMO=1 instead runs the simulator inside the server, no broker needed.)
+Everything runs in Docker on one server (docker-compose.yml): caddy, mosquitto, backend, frontend.
 
 
-2. Move to a cloud server (next)
+What is checked, in order
 
-  Any small Ubuntu 24.04 server works (1 vCPU, 1 GB RAM).
-  a. Point a domain at it (A record) and open ports 80, 443, 8883.
-  b. sudo SITE=canopy.example.org sh Dashboard/deploy/setup_server.sh
-     -> Mosquitto, Caddy (HTTPS from Let's Encrypt), the server and the dashboard as
-        services; prints the dashboard password.
-  c. sudo /opt/canopy/Dashboard/deploy/add_gateway.sh gw-home
-     -> prints the gateway's MQTT login.
-  d. Gateway secrets.h: MQTT_HOST "canopy.example.org", MQTT_PORT 8883, MQTT_TLS 1,
-     MQTT_USER / MQTT_PASS from step c, MQTT_CA_PEM = ISRG Root X1 (see secrets.example.h).
-  e. Each node's signing key into /etc/canopy/keys.json, then
-     sudo systemctl restart canopy-backend.
+  1. Broker login. Each gateway logs in as gw-<12 hex digits of its Wi-Fi MAC> with a password
+     the dashboard issued when the gateway was registered. No anonymous access.
+  2. Broker ACL. A gateway may publish only under sylvaecho/gw-<its MAC>/..., so the topic of
+     every message names the gateway that really sent it. Gateways cannot read anything.
+  3. Registry. The server accepts reports only from gateways and trees registered (and not
+     revoked) in the dashboard. Revoking a gateway also removes its broker login.
+  4. Signature. Every report is signed by its tree (HMAC-SHA256 + boot epoch + counter), so even
+     a stolen gateway login cannot forge, alter or replay a report.
 
-  Open https://canopy.example.org from anywhere and sign in.
 
-What is protected
-  - Broker: no anonymous access; each gateway has its own login and may only publish;
-    the server may only read; internet traffic is TLS only (the plain port listens on
-    127.0.0.1 for the server process).
-  - Dashboard: HTTPS, password login (DASH_PASSWORD).
-  - Data: signed by the node, so even a gateway or broker cannot forge a report.
+Set up a server (Amazon Linux 2023 or Ubuntu)
 
-Status (30 Nov 2026)
-  - Tested on a laptop: Mosquitto with this broker config (passwords, ACL, TLS on 8883
-    with a test certificate), the server, fake_gateway.py and attack_test.py over MQTT.
-  - Not yet run on a real cloud server; setup_server.sh is written for Ubuntu 24.04.
-  - Gateway_zephyr speaks plain MQTT only so far: use it with a local broker until TLS
-    for the cloud broker is added.
+  Before: A record for the domain -> the server; ports 22, 80, 443, 8883 open (Lightsail firewall / EC2 security group).
+
+    git clone git@github.com:amithgopakumar/sylvaecho-lora-tree-sensor.git      (as your user)
+    cd sylvaecho-lora-tree-sensor/Dashboard
+    sudo SITE=ai.aegisnex.in sh deploy/setup_server.sh
+
+  It installs Docker, writes Dashboard/.env (dashboard password, server MQTT password), builds
+  and starts the containers and prints the dashboard password. Open https://<SITE>, sign in,
+  press + and register the gateway (its MAC) and a tree. Each gives a secret shown once.
+
+  Update:   git pull && cd Dashboard && sudo sh deploy/update.sh
+  Logs:     cd Dashboard && sudo docker compose logs -f backend      (or mosquitto, caddy)
+  Status:   sudo docker compose ps
+
+
+Sample data without hardware (from a laptop, as the registered gateway)
+
+    cd Dashboard/backend
+    .venv/bin/python tools/fake_gateway.py --host ai.aegisnex.in --port 8883 --tls \
+        --mac <gateway MAC> --password '<gateway password>' --tree 1:<tree key> --count 20
+
+  Attack test (replay, forgery, stripped signature, all must be rejected):
+    .venv/bin/python tools/attack_test.py --node 1 --url https://ai.aegisnex.in --password '<dashboard password>' \
+        --mqtt-host ai.aegisnex.in --mqtt-port 8883 --tls --mqtt-user gw-<mac> --mqtt-pass '<gateway password>'
+
+
+What a gateway must do (contract for Gateway_zephyr)
+
+  - MQTT client id and user name: gw-<12 lowercase hex digits of its own Wi-Fi MAC>
+  - password: from the dashboard;  TLS to <SITE>:8883, CA = ISRG Root X1 (Let's Encrypt)
+  - reports:  sylvaecho/gw-<mac>/<node>/<type>   JSON with "raw" (the packet as received, hex)
+  - status:   sylvaecho/gw-<mac>/status  "online" (retained) + last will "offline" (retained)
+  - stats:    sylvaecho/gw-<mac>/stats   JSON, optional
+
+
+Laptop test (no Docker)
+
+    mosquitto with deploy/mosquitto/canopy.acl and a password file, or the same run.sh:
+      SITE=localhost LOGINS=/tmp/c/passwd CERTS=/tmp/c/certs ACL=deploy/mosquitto/canopy.acl \
+      CONF=/tmp/c/mq DATA=/tmp/c/data BIND_LOCAL=127.0.0.1 sh deploy/mosquitto/run.sh
+    cd backend && MQTT_HOST=localhost MQTT_USER=canopy-server MQTT_PASS=x MQTT_PASSWD_FILE=/tmp/c/passwd \
+      .venv/bin/uvicorn app:app --port 8000
+    cd frontend && npm run dev                      (http://localhost:3000, + to register devices)
+    DEMO=1 instead simulates three trees inside the server.
+
+Status (6 Dec 2026)
+  - Tested on a laptop: run.sh with Mosquitto 2.1.4, the server, gateway and tree registration,
+    sample data over plain MQTT and TLS, wrong password / unknown MAC / cloned MAC refused,
+    cross-gateway topic dropped, unregistered tree and wrong key rejected, attack_test.py,
+    revoke. The dashboard builds for production.
+  - The Docker images and setup_server.sh have not yet been run on the real server.
+  - Gateway_zephyr still uses plain MQTT and the old topics: it needs the contract above.

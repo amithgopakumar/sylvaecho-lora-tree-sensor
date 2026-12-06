@@ -1,0 +1,11 @@
+# Who may do what on the Canopy broker (loaded by deploy/mosquitto/run.sh)
+#
+# Gateways log in as gw-<12 hex digits of their Wi-Fi MAC> (e.g. gw-744dbd95b468) with the
+# password the dashboard issued when the gateway was registered. Each may publish only
+# under its own name, so a topic always names the gateway that sent it and no gateway can
+# speak for another. Gateways never read.
+pattern write sylvaecho/%u/#
+
+# The Canopy server only reads.
+user canopy-server
+topic read sylvaecho/#

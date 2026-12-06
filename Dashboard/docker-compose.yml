@@ -1,0 +1,79 @@
+# SylvaEcho Canopy on one server. Set up with deploy/setup_server.sh, update with deploy/update.sh.
+#
+#   browsers ──443 (HTTPS)──> caddy ──> frontend (Next.js) and backend (/api, /ws)
+#   gateways ──8883 (MQTT over TLS)──> mosquitto ──1883 (this network only)──> backend
+#
+# Settings come from Dashboard/.env (made by setup_server.sh, never committed).
+name: canopy
+
+x-logs: &logs
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      SITE: ${SITE:?set SITE in Dashboard/.env}
+      API_UPSTREAM: backend:8000
+      WEB_UPSTREAM: frontend:3000
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [backend, frontend]
+    <<: *logs
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "/canopy/run.sh"]
+    ports: ["8883:8883"]
+    environment:
+      SITE: ${SITE:?set SITE in Dashboard/.env}
+    volumes:
+      - ./deploy/mosquitto:/canopy:ro
+      - logins:/logins:ro
+      - caddy_data:/caddy:ro
+      - mosquitto_data:/mosquitto/data
+    <<: *logs
+
+  backend:
+    build: ./backend
+    image: canopy-backend
+    restart: unless-stopped
+    environment:
+      MQTT_HOST: mosquitto
+      MQTT_PORT: "1883"
+      MQTT_USER: canopy-server
+      MQTT_PASS: ${MQTT_PASS:?set MQTT_PASS in Dashboard/.env}
+      MQTT_PASSWD_FILE: /logins/passwd
+      DASH_PASSWORD: ${DASH_PASSWORD:?set DASH_PASSWORD in Dashboard/.env}
+      DB_PATH: /data/sylvaecho.db
+      KEYS_PATH: /data/keys.json
+      CORS_ORIGINS: https://${SITE}
+      PUBLIC_MQTT_HOST: ${SITE}
+      PUBLIC_MQTT_PORT: "8883"
+      NTFY_URL: ${NTFY_URL:-}
+      NTFY_TOKEN: ${NTFY_TOKEN:-}
+    volumes:
+      - data:/data
+      - logins:/logins
+    depends_on: [mosquitto]
+    <<: *logs
+
+  frontend:
+    build: ./frontend
+    image: canopy-frontend
+    restart: unless-stopped
+    <<: *logs
+
+volumes:
+  data: {}
+  logins: {}
+  caddy_data: {}
+  caddy_config: {}
+  mosquitto_data: {}

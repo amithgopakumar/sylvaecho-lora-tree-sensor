@@ -12,3 +12,6 @@ Firmware/secrets.conf
 # Enclosure: board STEP used by the Fusion script (33 MB, export it from EasyEDA Pro) and the script log
 Enclosure/ref/
 Enclosure/fusion_log.txt
+
+# Canopy server settings made by Dashboard/deploy/setup_server.sh (passwords)
+Dashboard/.env
