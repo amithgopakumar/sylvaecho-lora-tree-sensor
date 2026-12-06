@@ -1,0 +1,63 @@
+/*
+ * Seeed XIAO nRF52840 + Wio-SX1262 for XIAO (XIAO nRF52840 Meshtastic kit).
+ *
+ * The Wio-SX1262 plugs onto the XIAO pin headers
+ * (same map as Meshtastic's seeed_xiao_nrf52840_kit variant):
+ *
+ *   XIAO pin  nRF52840  SX1262
+ *   D1        P0.03     DIO1  (IRQ)
+ *   D2        P0.28     NRESET
+ *   D3        P0.29     BUSY
+ *   D4        P0.04     NSS   (SPI chip select)
+ *   D5        P0.05     RXEN  (RF switch, receive side)
+ *   D8        P1.13     SCK
+ *   D9        P1.14     MISO
+ *   D10       P1.15     MOSI
+ *   DIO2 drives the transmit side of the RF switch, DIO3 powers the 1.8 V TCXO.
+ */
+
+#include <zephyr/dt-bindings/lora/sx126x.h>
+
+/ {
+	aliases {
+		lora0 = &lora0;
+	};
+};
+
+/* USB serial: 4 KB transmit FIFO so the boot log and the banner fit while no
+ * monitor is reading. Flow control stays off: with it, printing would block
+ * whenever no computer reads the port.
+ */
+&board_cdc_acm_uart {
+	tx-fifo-size = <4096>;
+};
+
+/* D4/D5 are the default I2C pins; the radio uses them here. */
+&xiao_i2c {
+	status = "disabled";
+};
+
+/* pwm0 would own the red LED pin; the app drives the LEDs as plain GPIOs. */
+&pwm0 {
+	status = "disabled";
+};
+
+&xiao_spi {
+	status = "okay";
+	cs-gpios = <&xiao_d 4 GPIO_ACTIVE_LOW>;
+
+	lora0: lora@0 {
+		compatible = "semtech,sx1262";
+		reg = <0>;
+		/* started from main() after a BUSY/SPI check, see sx126x_probe.h */
+		zephyr,deferred-init;
+		spi-max-frequency = <8000000>;
+		reset-gpios = <&xiao_d 2 GPIO_ACTIVE_LOW>;
+		busy-gpios = <&xiao_d 3 GPIO_ACTIVE_HIGH>;
+		dio1-gpios = <&xiao_d 1 GPIO_ACTIVE_HIGH>;
+		rx-enable-gpios = <&xiao_d 5 GPIO_ACTIVE_HIGH>;
+		dio2-tx-enable;
+		dio3-tcxo-voltage = <SX126X_DIO3_TCXO_1V8>;
+		tcxo-power-startup-delay-ms = <5>;
+	};
+};

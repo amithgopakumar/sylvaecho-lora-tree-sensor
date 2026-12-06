@@ -1,0 +1,2 @@
+/* XIAO nRF52840 Sense: same radio wiring as the plain XIAO nRF52840. */
+#include "xiao_ble.overlay"

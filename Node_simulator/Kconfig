@@ -1,0 +1,35 @@
+menu "SylvaEcho node simulator"
+
+config SYLVAECHO_AUTH_KEY
+	string "Report signing key of the simulated tree (64 hex digits)"
+	default ""
+	help
+	  The key the Canopy dashboard showed when the tree was registered
+	  (+ > Register a tree). Read from Firmware/secrets.conf, the same file
+	  the real node uses. Empty = unsigned reports, which the server rejects.
+
+config SIM_NODE_ID
+	int "Node id of the simulated tree"
+	default 1
+	range 1 65535
+	help
+	  Must match the node id the tree was registered with in the dashboard.
+	  1 is the Test Tree (and the dev-kit node's NODE_ID 0x0001).
+
+config SIM_STEP_S
+	int "Seconds between simulated reports"
+	default 20
+	range 5 3600
+
+config SIM_TX_POWER_DBM
+	int "Transmit power, dBm"
+	default 14
+	range -9 22
+
+config SIM_STARTUP_DELAY_MS
+	int "Wait for the USB monitor before the first lines, ms"
+	default 2500
+
+endmenu
+
+source "Kconfig.zephyr"

@@ -1,0 +1,3 @@
+# Per-tree signing key (optional; Firmware/secrets.conf is used otherwise)
+secrets.conf
+build/
