@@ -279,6 +279,11 @@ svg { display: block; }
 .player .rt { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .player .row { display: flex; justify-content: space-between; align-items: center; }
 .player .time { font-size: 1.25rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.player .rgt { display: flex; align-items: center; gap: 1rem; }
+.player .snd { width: 3.2rem; height: 3.2rem; border-radius: 50%; background: rgba(255, 255, 255, 0.12); display: grid; place-items: center; transition: background 0.3s, transform 0.3s var(--spring); }
+.player .snd:hover { transform: scale(1.08); }
+.player .snd.on { background: var(--grad); color: var(--ink); }
+.player .snd svg { width: 1.7rem; height: 1.7rem; }
 .player .note { width: 2rem; height: 2rem; border-radius: 50%; background: var(--grad); color: var(--ink); display: grid; place-items: center; }
 .player .note svg { width: 1.2rem; height: 1.2rem; }
 .eq { display: flex; gap: 0.2rem; align-items: flex-end; height: 1.2rem; }

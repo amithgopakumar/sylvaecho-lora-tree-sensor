@@ -34,3 +34,5 @@ export const Copy = () => <I><rect x="8" y="8" width="12" height="12" rx="2.5" /
 export const Key = () => <I><circle cx="8" cy="15" r="4" /><path d="m11 12 8-8M16 7l2 2M14 9l2 2" /></I>;
 export const Trash = () => <I><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" /></I>;
 export const Close = () => <I><path d="M6 6l12 12M18 6 6 18" /></I>;
+export const Speaker = () => <I><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" /><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11" /></I>;
+export const SpeakerOff = () => <I><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" /><path d="m16 9.5 5 5M21 9.5l-5 5" /></I>;

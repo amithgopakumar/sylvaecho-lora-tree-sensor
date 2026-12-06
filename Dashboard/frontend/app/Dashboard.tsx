@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Devices from "./Devices";
 import * as Ic from "./icons";
+import { playSound, stopSound, unlockAudio } from "./sounds";
 import {
   AuthError, REJECT_LABELS, ago, clamp, getJSON, getSession, getToken, hhmm, hourLabel, hourOf, login, logout, nightness,
   putSettings, sampleAt, wsURL,
@@ -141,6 +142,8 @@ export default function Dashboard() {
   const [ev, setEv] = useState(0);
   const [playing, setPlaying] = useState(true);
   const [dwell, setDwell] = useState(0);
+  const [round, setRound] = useState(0); /* counts dwell periods, so one highlight can replay */
+  const [soundOn, setSoundOn] = useState(false);
 
   const tabsRef = useRef<HTMLDivElement>(null);
   const [ind, setInd] = useState({ left: 6, width: 120 });
@@ -151,6 +154,8 @@ export default function Dashboard() {
   settingsRef.current = settings;
   const mutedRef = useRef(muted);
   mutedRef.current = muted;
+  const soundOnRef = useRef(soundOn);
+  soundOnRef.current = soundOn;
   const nodesRef = useRef(nodes);
   nodesRef.current = nodes;
   const nameOf = (node: number | null) => nodesRef.current.find((n) => n.node === node)?.name ?? (node == null ? "network" : `node ${node}`);
@@ -258,6 +263,7 @@ export default function Dashboard() {
           setAlarmUntil(Date.now() + 120000);
           loadEvents();
           if (!mutedRef.current) say(`Chainsaw confirmed at ${nameOf(r.node)}`, true);
+          if (!mutedRef.current && soundOnRef.current) playSound("saw", 6);
         }
       };
       ws.onclose = (ev) => {
@@ -432,13 +438,57 @@ export default function Dashboard() {
   useEffect(() => {
     if (!playing || !evList.length) return;
     const t = setInterval(() => setDwell((d) => {
-      if (d + 1 >= DWELL) { setEv((i) => (i + 1) % evList.length); return 0; }
+      if (d + 1 >= DWELL) { setEv((i) => (i + 1) % evList.length); setRound((r) => r + 1); return 0; }
       return d + 1;
     }), 1000);
     return () => clearInterval(t);
   }, [playing, evList.length]);
-  const nextEv = () => { setEv((i) => (i + 1) % Math.max(1, evList.length)); setDwell(0); };
-  const prevEv = () => { if (dwell > 2) setDwell(0); else { setEv((i) => (i - 1 + evList.length) % Math.max(1, evList.length)); setDwell(0); } };
+  const nextEv = () => { setEv((i) => (i + 1) % Math.max(1, evList.length)); setDwell(0); setRound((r) => r + 1); };
+  const prevEv = () => {
+    if (dwell <= 2) setEv((i) => (i - 1 + evList.length) % Math.max(1, evList.length));
+    setDwell(0);
+    setRound((r) => r + 1);
+  };
+
+  /* Sound for the highlight on screen. Synthesized in the browser from what the tree
+   * detected (nodes send scores, not audio). Off until the speaker button is pressed. */
+  useEffect(() => {
+    if (localStorage.getItem("sylvaecho.sound") !== "1") return;
+    /* Sound was on last time: audio may only start after a click, so resume on the first
+     * one (the speaker button handles its own click). */
+    const first = async (e: PointerEvent) => {
+      if ((e.target as Element | null)?.closest?.(".snd")) return;
+      removeEventListener("pointerdown", first);
+      if (await unlockAudio()) setSoundOn(true);
+    };
+    addEventListener("pointerdown", first);
+    return () => removeEventListener("pointerdown", first);
+  }, []);
+  useEffect(() => {
+    const hide = () => { if (document.hidden) stopSound(); };
+    document.addEventListener("visibilitychange", hide);
+    return () => document.removeEventListener("visibilitychange", hide);
+  }, []);
+  const curKind = cur?.kind;
+  useEffect(() => {
+    if (!soundOn || !playing || !curKind || document.hidden) { stopSound(); return; }
+    playSound(curKind, DWELL - 0.4);
+  }, [soundOn, playing, curKind, round]);
+  const toggleSound = async () => {
+    if (soundOn) {
+      stopSound();
+      setSoundOn(false);
+      localStorage.setItem("sylvaecho.sound", "0");
+      say("Sound off");
+      return;
+    }
+    if (!(await unlockAudio())) { say("This browser cannot play sound", true); return; }
+    localStorage.setItem("sylvaecho.sound", "1");
+    setSoundOn(true);
+    setPlaying(true);
+    setRound((r) => r + 1);
+    say("Sound on · made in your browser from what the trees detected, not recordings");
+  };
 
   /* --------------------------------------------------------- actions */
   const stormOn = settings?.storm_watch ?? false;
@@ -704,7 +754,14 @@ export default function Dashboard() {
               <div className="rt">
                 <div className="row">
                   <span className="chip"><span className="note"><Ic.Note /></span>Now hearing<span className={`eq ${playing ? "" : "paused"}`}><i /><i /><i /></span></span>
-                  <span className="time">{cur ? `0:0${dwell} / 0:0${DWELL}` : "0:00 / 0:00"}</span>
+                  <span className="rgt">
+                    <button className={`snd ${soundOn ? "on" : ""}`} onClick={toggleSound}
+                      aria-label={soundOn ? "Sound off" : "Sound on"} aria-pressed={soundOn}
+                      title="Sounds are synthesized from what the tree detected (nodes send scores, not audio)">
+                      {soundOn ? <Ic.Speaker /> : <Ic.SpeakerOff />}
+                    </button>
+                    <span className="time">{cur ? `0:0${dwell} / 0:0${DWELL}` : "0:00 / 0:00"}</span>
+                  </span>
                 </div>
                 {cur ? (
                   <div className="ttl" key={`t${cur.ts}${cur.node}`}>
