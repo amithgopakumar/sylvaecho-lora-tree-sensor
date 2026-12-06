@@ -75,5 +75,8 @@ Status (6 Dec 2026)
     sample data over plain MQTT and TLS, wrong password / unknown MAC / cloned MAC refused,
     cross-gateway topic dropped, unregistered tree and wrong key rejected, attack_test.py,
     revoke. The dashboard builds for production.
-  - The Docker images and setup_server.sh have not yet been run on the real server.
-  - Gateway_zephyr still uses plain MQTT and the old topics: it needs the contract above.
+  - setup_server.sh and the Docker images run on the Lightsail server (Amazon Linux 2023).
+  - On the real server (ai.aegisnex.in, 6 Dec 2026): Gateway_zephyr on the XIAO ESP32S3 logged in as
+    gw-744dbd95b468 over TLS and relayed a full Node_simulator cycle from the XIAO nRF52840 over LoRa:
+    12 of 12 reports accepted and signed, 0 rejected.
+  - The gateway does not check certificate dates yet (no network time); signatures and the host name are checked.

@@ -5,7 +5,16 @@
  *   The callback only queues the packet; the main thread decodes it.
  * - Every report becomes one JSON line on the console (USB serial).
  * - With Wi-Fi and an MQTT broker configured (secrets.conf), each report is
- *   published to sylvaecho/<node>/<type>, QoS 0.
+ *   published to sylvaecho/<gw>/<node>/<type>, QoS 0, where <gw> is the gateway's
+ *   own identity, gw-<12 hex digits of its Wi-Fi MAC> (e.g. gw-744dbd95b468).
+ *   That is also its MQTT client id and user name; the password comes from the
+ *   Canopy dashboard (register the MAC there). The broker only lets a gateway
+ *   publish under its own name.
+ * - sylvaecho/<gw>/status: "online" (retained) once connected, and the broker
+ *   publishes "offline" (retained, last will) when the gateway drops off.
+ *   sylvaecho/<gw>/stats every 10 minutes.
+ * - MQTT over TLS (CONFIG_GW_MQTT_TLS, port 8883) to the cloud broker, verified
+ *   against the ISRG roots of Let's Encrypt (ca_certs.h) and the host name.
  *
  * Radio settings must match Firmware/src/config.h on the node: SF10, BW 125 kHz,
  * CR 4/5, preamble 8, private sync word (public_network = false), CRC on.
@@ -24,9 +33,11 @@
 #include <zephyr/net/net_if.h>
 #include <zephyr/net/net_mgmt.h>
 #include <zephyr/net/socket.h>
+#include <zephyr/net/tls_credentials.h>
 #include <zephyr/net/wifi_mgmt.h>
 #include <zephyr/version.h>
 
+#include "ca_certs.h"
 #include "decode.h"
 
 LOG_MODULE_REGISTER(gateway, LOG_LEVEL_INF);
@@ -138,6 +149,32 @@ static bool is_duplicate(uint16_t node, uint16_t seq)
 	return false;
 }
 
+/* --------------------------------------------------------- identity */
+
+/* gw-<12 hex digits of the Wi-Fi MAC>: MQTT client id, user name and topic level. */
+static char gw_id[16] = "gw-unknown";
+
+static void make_gateway_id(void)
+{
+	struct net_if *ifc = net_if_get_default();
+	struct net_linkaddr *la = ifc ? net_if_get_link_addr(ifc) : NULL;
+
+	if (!la || la->len != 6) {
+		LOG_ERR("no Wi-Fi MAC address: the gateway cannot log in to the broker");
+		return;
+	}
+	snprintf(gw_id, sizeof(gw_id), "gw-%02x%02x%02x%02x%02x%02x", la->addr[0], la->addr[1],
+		 la->addr[2], la->addr[3], la->addr[4], la->addr[5]);
+	printk("# gateway %s, Wi-Fi MAC %02x:%02x:%02x:%02x:%02x:%02x "
+	       "(register this MAC in the Canopy dashboard)\n",
+	       gw_id, la->addr[0], la->addr[1], la->addr[2], la->addr[3], la->addr[4],
+	       la->addr[5]);
+	if (strlen(CONFIG_GW_MQTT_USER) && strcmp(CONFIG_GW_MQTT_USER, gw_id) != 0) {
+		LOG_WRN("CONFIG_GW_MQTT_USER \"%s\" ignored: this board logs in as %s",
+			CONFIG_GW_MQTT_USER, gw_id);
+	}
+}
+
 /* ------------------------------------------------------------ Wi-Fi */
 
 #if KERNEL_VERSION_NUMBER >= ZEPHYR_VERSION(4, 2, 0)
@@ -146,14 +183,39 @@ typedef uint64_t mgmt_event_t;
 typedef uint32_t mgmt_event_t;
 #endif
 
-static struct net_mgmt_event_callback wifi_cb, ip_cb;
+static struct net_mgmt_event_callback wifi_cb, ip_cb, scan_cb;
 static struct net_if *iface;
-static volatile bool wifi_up, ip_up;
+static volatile bool wifi_up, ip_up, scan_done;
 static int64_t wifi_retry_at;
+
+/* What the last scan saw of our network (strongest access point). */
+static struct {
+	bool found;
+	enum wifi_security_type security;
+	uint8_t channel;
+	int8_t rssi;
+	uint16_t networks;
+} ap;
 
 static bool wifi_configured(void)
 {
 	return strlen(CONFIG_GW_WIFI_SSID) > 0;
+}
+
+/* Scan first: it shows whether the network is in range and which security it uses. */
+static void wifi_scan(void)
+{
+	ap.found = false;
+	ap.networks = 0;
+	scan_done = false;
+
+	int err = net_mgmt(NET_REQUEST_WIFI_SCAN, iface, NULL, 0);
+
+	if (err) {
+		LOG_WRN("Wi-Fi: scan failed to start (%d), connecting anyway", err);
+		scan_done = true;
+	}
+	wifi_retry_at = k_uptime_get() + 20000; /* start over if nothing happens */
 }
 
 static void wifi_connect(void)
@@ -164,15 +226,57 @@ static void wifi_connect(void)
 	p.ssid_length = strlen(CONFIG_GW_WIFI_SSID);
 	p.psk = (const uint8_t *)CONFIG_GW_WIFI_PSK;
 	p.psk_length = strlen(CONFIG_GW_WIFI_PSK);
-	p.security = p.psk_length ? WIFI_SECURITY_TYPE_PSK : WIFI_SECURITY_TYPE_NONE;
-	p.channel = WIFI_CHANNEL_ANY;
+	if (!p.psk_length) {
+		p.security = WIFI_SECURITY_TYPE_NONE;
+	} else if (ap.found && ap.security == WIFI_SECURITY_TYPE_SAE) {
+		p.security = WIFI_SECURITY_TYPE_SAE_AUTO; /* WPA3-only network */
+	} else {
+		p.security = WIFI_SECURITY_TYPE_PSK;      /* WPA2, or WPA2/WPA3 mixed */
+	}
+	p.channel = ap.found ? ap.channel : WIFI_CHANNEL_ANY;
 	p.band = WIFI_FREQ_BAND_2_4_GHZ;
 	p.mfp = WIFI_MFP_OPTIONAL;
 
 	int err = net_mgmt(NET_REQUEST_WIFI_CONNECT, iface, &p, sizeof(p));
 
-	LOG_INF("Wi-Fi: connecting to %s (%d)", CONFIG_GW_WIFI_SSID, err);
+	LOG_INF("Wi-Fi: connecting to %s as %s (%d)", CONFIG_GW_WIFI_SSID,
+		wifi_security_txt(p.security), err);
 	wifi_retry_at = k_uptime_get() + 20000; /* retry if no result in 20 s */
+}
+
+static const char *wifi_fail_txt(int status)
+{
+	switch (status) {
+	case WIFI_STATUS_CONN_WRONG_PASSWORD:
+		return "wrong password";
+	case WIFI_STATUS_CONN_TIMEOUT:
+		return "no answer to authentication: password, security mode or signal";
+	case WIFI_STATUS_CONN_AP_NOT_FOUND:
+		return "network not found or its security is not supported";
+	default:
+		return "refused";
+	}
+}
+
+static void on_scan_event(struct net_mgmt_event_callback *cb, mgmt_event_t event,
+			  struct net_if *ifc)
+{
+	ARG_UNUSED(ifc);
+	if (event == NET_EVENT_WIFI_SCAN_RESULT) {
+		const struct wifi_scan_result *r = (const struct wifi_scan_result *)cb->info;
+
+		ap.networks++;
+		if (r->ssid_length == strlen(CONFIG_GW_WIFI_SSID) &&
+		    memcmp(r->ssid, CONFIG_GW_WIFI_SSID, r->ssid_length) == 0 &&
+		    (!ap.found || r->rssi > ap.rssi)) {
+			ap.found = true;
+			ap.security = r->security;
+			ap.channel = r->channel;
+			ap.rssi = r->rssi;
+		}
+	} else if (event == NET_EVENT_WIFI_SCAN_DONE) {
+		scan_done = true;
+	}
 }
 
 static void on_wifi_event(struct net_mgmt_event_callback *cb, mgmt_event_t event,
@@ -188,7 +292,7 @@ static void on_wifi_event(struct net_mgmt_event_callback *cb, mgmt_event_t event
 			LOG_INF("Wi-Fi: connected, requesting an address");
 			net_dhcpv4_start(iface);
 		} else {
-			LOG_WRN("Wi-Fi: connect failed (%d)", st->status);
+			LOG_WRN("Wi-Fi: connect failed (%d, %s)", st->status, wifi_fail_txt(st->status));
 			wifi_retry_at = k_uptime_get() + 10000;
 		}
 	} else if (event == NET_EVENT_WIFI_DISCONNECT_RESULT) {
@@ -222,13 +326,29 @@ static void wifi_start(void)
 	net_mgmt_add_event_callback(&wifi_cb);
 	net_mgmt_init_event_callback(&ip_cb, on_ip_event, NET_EVENT_IPV4_ADDR_ADD);
 	net_mgmt_add_event_callback(&ip_cb);
-	wifi_connect();
+	net_mgmt_init_event_callback(&scan_cb, on_scan_event,
+				     NET_EVENT_WIFI_SCAN_RESULT | NET_EVENT_WIFI_SCAN_DONE);
+	net_mgmt_add_event_callback(&scan_cb);
+	wifi_scan();
 }
 
 static void wifi_service(void)
 {
-	if (wifi_configured() && !wifi_up && wifi_retry_at && k_uptime_get() >= wifi_retry_at) {
+	if (!wifi_configured() || wifi_up) {
+		return;
+	}
+	if (scan_done) {
+		scan_done = false;
+		if (ap.found) {
+			LOG_INF("Wi-Fi: %s on channel %u, %d dBm, %s", CONFIG_GW_WIFI_SSID, ap.channel,
+				ap.rssi, wifi_security_txt(ap.security));
+		} else {
+			LOG_WRN("Wi-Fi: %s not among %u networks seen: is it 2.4 GHz and in range? "
+				"Trying anyway", CONFIG_GW_WIFI_SSID, ap.networks);
+		}
 		wifi_connect();
+	} else if (wifi_retry_at && k_uptime_get() >= wifi_retry_at) {
+		wifi_scan();
 	}
 }
 
@@ -238,9 +358,11 @@ static struct mqtt_client client;
 static struct sockaddr_storage broker;
 static uint8_t mqtt_rx_buf[256];
 static uint8_t mqtt_tx_buf[1536];
-static char client_id[32];
 static struct mqtt_utf8 mqtt_user, mqtt_pass;
-static bool mqtt_connected, mqtt_open;
+static char status_topic[40];
+static struct mqtt_topic will_topic;
+static struct mqtt_utf8 will_message;
+static bool mqtt_connected, mqtt_open, announce_online;
 static int64_t mqtt_retry_at;
 static uint16_t msg_id = 1;
 
@@ -255,7 +377,14 @@ static void mqtt_evt(struct mqtt_client *c, const struct mqtt_evt *evt)
 	switch (evt->type) {
 	case MQTT_EVT_CONNACK:
 		mqtt_connected = evt->result == 0;
-		LOG_INF("MQTT: %s", mqtt_connected ? "connected" : "refused");
+		announce_online = mqtt_connected;
+		if (mqtt_connected) {
+			LOG_INF("MQTT: connected to %s as %s", CONFIG_GW_MQTT_HOST, gw_id);
+		} else {
+			/* 4 = bad user name or password, 5 = not authorised */
+			LOG_WRN("MQTT: refused (%d): is %s registered in the dashboard, and is "
+				"CONFIG_GW_MQTT_PASS its password?", evt->result, gw_id);
+		}
 		break;
 	case MQTT_EVT_DISCONNECT:
 		mqtt_connected = false;
@@ -288,36 +417,91 @@ static int resolve_broker(void)
 	return 0;
 }
 
+#if defined(CONFIG_GW_MQTT_TLS)
+enum { TAG_ISRG_X2 = 1, TAG_ISRG_X1 = 2 };
+static const sec_tag_t sec_tags[] = {TAG_ISRG_X2, TAG_ISRG_X1};
+
+static int tls_setup(void)
+{
+	int err = tls_credential_add(TAG_ISRG_X2, TLS_CREDENTIAL_CA_CERTIFICATE, isrg_root_x2,
+				     sizeof(isrg_root_x2));
+
+	if (!err) {
+		err = tls_credential_add(TAG_ISRG_X1, TLS_CREDENTIAL_CA_CERTIFICATE, isrg_root_x1,
+					 sizeof(isrg_root_x1));
+	}
+	if (err) {
+		LOG_ERR("TLS: cannot load the root certificates (%d)", err);
+	}
+	return err;
+}
+#endif
+
+static int mqtt_sock(void)
+{
+#if defined(CONFIG_GW_MQTT_TLS)
+	return client.transport.tls.sock;
+#else
+	return client.transport.tcp.sock;
+#endif
+}
+
 static void mqtt_start(void)
 {
 	if (resolve_broker() != 0) {
 		return;
 	}
 	mqtt_client_init(&client);
-	snprintf(client_id, sizeof(client_id), "sylvaecho-gw-%08x", (unsigned)sys_rand32_get());
 	client.broker = &broker;
 	client.evt_cb = mqtt_evt;
-	client.client_id.utf8 = (const uint8_t *)client_id;
-	client.client_id.size = strlen(client_id);
+	client.client_id.utf8 = (const uint8_t *)gw_id;
+	client.client_id.size = strlen(gw_id);
 	client.protocol_version = MQTT_VERSION_3_1_1;
 	client.rx_buf = mqtt_rx_buf;
 	client.rx_buf_size = sizeof(mqtt_rx_buf);
 	client.tx_buf = mqtt_tx_buf;
 	client.tx_buf_size = sizeof(mqtt_tx_buf);
+
+	/* Log in as gw-<MAC>, with the password the dashboard issued for this MAC. */
+	mqtt_user.utf8 = (const uint8_t *)gw_id;
+	mqtt_user.size = strlen(gw_id);
+	mqtt_pass.utf8 = (const uint8_t *)CONFIG_GW_MQTT_PASS;
+	mqtt_pass.size = strlen(CONFIG_GW_MQTT_PASS);
+	client.user_name = &mqtt_user;
+	client.password = mqtt_pass.size ? &mqtt_pass : NULL;
+
+	/* Last will: the broker marks this gateway offline if it drops off. */
+	snprintf(status_topic, sizeof(status_topic), "sylvaecho/%s/status", gw_id);
+	will_topic.topic.utf8 = (const uint8_t *)status_topic;
+	will_topic.topic.size = strlen(status_topic);
+	will_topic.qos = MQTT_QOS_1_AT_LEAST_ONCE;
+	will_message.utf8 = (const uint8_t *)"offline";
+	will_message.size = strlen("offline");
+	client.will_topic = &will_topic;
+	client.will_message = &will_message;
+	client.will_retain = 1;
+
+#if defined(CONFIG_GW_MQTT_TLS)
+	struct mqtt_sec_config *tls = &client.transport.tls.config;
+
+	client.transport.type = MQTT_TRANSPORT_SECURE;
+	tls->peer_verify = TLS_PEER_VERIFY_REQUIRED;
+	tls->cipher_list = NULL;
+	tls->sec_tag_list = sec_tags;
+	tls->sec_tag_count = ARRAY_SIZE(sec_tags);
+	tls->hostname = CONFIG_GW_MQTT_HOST; /* SNI and certificate name check */
+#else
 	client.transport.type = MQTT_TRANSPORT_NON_SECURE;
-	if (strlen(CONFIG_GW_MQTT_USER)) {
-		mqtt_user.utf8 = (const uint8_t *)CONFIG_GW_MQTT_USER;
-		mqtt_user.size = strlen(CONFIG_GW_MQTT_USER);
-		mqtt_pass.utf8 = (const uint8_t *)CONFIG_GW_MQTT_PASS;
-		mqtt_pass.size = strlen(CONFIG_GW_MQTT_PASS);
-		client.user_name = &mqtt_user;
-		client.password = &mqtt_pass;
-	}
+#endif
+
+	LOG_INF("MQTT: connecting to %s:%d%s as %s", CONFIG_GW_MQTT_HOST, CONFIG_GW_MQTT_PORT,
+		IS_ENABLED(CONFIG_GW_MQTT_TLS) ? " (TLS)" : "", gw_id);
 
 	int err = mqtt_connect(&client);
 
 	if (err) {
-		LOG_WRN("MQTT: connect to %s failed (%d)", CONFIG_GW_MQTT_HOST, err);
+		LOG_WRN("MQTT: connect to %s failed (%d)%s", CONFIG_GW_MQTT_HOST, err,
+			err == -ECONNREFUSED ? ": port closed (firewall?)" : "");
 		return;
 	}
 	mqtt_open = true;
@@ -336,7 +520,7 @@ static void mqtt_service(void)
 		return;
 	}
 
-	struct zsock_pollfd fds = { .fd = client.transport.tcp.sock, .events = ZSOCK_POLLIN };
+	struct zsock_pollfd fds = { .fd = mqtt_sock(), .events = ZSOCK_POLLIN };
 
 	if (zsock_poll(&fds, 1, 0) > 0) {
 		if (mqtt_input(&client) != 0) {
@@ -346,6 +530,19 @@ static void mqtt_service(void)
 		}
 	}
 	if (mqtt_connected) {
+		if (announce_online) {
+			struct mqtt_publish_param p = {};
+
+			announce_online = false;
+			p.message.topic.qos = MQTT_QOS_0_AT_MOST_ONCE;
+			p.message.topic.topic.utf8 = (const uint8_t *)status_topic;
+			p.message.topic.topic.size = strlen(status_topic);
+			p.message.payload.data = (uint8_t *)"online";
+			p.message.payload.len = strlen("online");
+			p.message_id = msg_id++;
+			p.retain_flag = 1;
+			mqtt_publish(&client, &p);
+		}
 		mqtt_live(&client);
 	}
 }
@@ -398,9 +595,9 @@ static void handle(const struct rx_packet *p)
 	printk("%s\n", json);
 	led_flash();
 
-	char topic[48];
+	char topic[64];
 
-	snprintf(topic, sizeof(topic), "sylvaecho/%u/%s", r.node_id, msg_type_name(r.type));
+	snprintf(topic, sizeof(topic), "sylvaecho/%s/%u/%s", gw_id, r.node_id, msg_type_name(r.type));
 	mqtt_send(topic, json, n);
 }
 
@@ -411,6 +608,10 @@ int main(void)
 		gpio_pin_configure_dt(&led, GPIO_OUTPUT_INACTIVE);
 	}
 
+	make_gateway_id();
+#if defined(CONFIG_GW_MQTT_TLS)
+	tls_setup();
+#endif
 	if (lora_start() != 0) {
 		return 0;
 	}
@@ -438,7 +639,10 @@ int main(void)
 				 rx_count, rx_bad, rx_dup, rx_drop, ip_up ? "true" : "false",
 				 (unsigned)(k_uptime_get() / 1000));
 			printk("%s\n", s);
-			mqtt_send("sylvaecho/gateway/stats", s, strlen(s));
+			char stats_topic[40];
+
+			snprintf(stats_topic, sizeof(stats_topic), "sylvaecho/%s/stats", gw_id);
+			mqtt_send(stats_topic, s, strlen(s));
 		}
 	}
 	return 0;

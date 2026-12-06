@@ -14,23 +14,39 @@ config GW_MQTT_HOST
 	string "MQTT broker host name or IPv4 address"
 	default ""
 	help
-	  Leave empty to switch MQTT off. Reports are published to
-	  sylvaecho/<node>/<type>. MQTT is the gateway's one uplink.
-	  This build speaks plain MQTT (port 1883) so far, so use it with a
-	  broker on the local network. TLS (port 8883) for the cloud broker
-	  is still to be added.
+	  Leave empty to switch MQTT off. MQTT is the gateway's one uplink:
+	  reports go to sylvaecho/gw-<Wi-Fi MAC>/<node>/<type>. For the Canopy
+	  cloud server this is its domain (ai.aegisnex.in), port 8883, TLS.
 
 config GW_MQTT_PORT
 	int "MQTT broker port"
-	default 1883
+	default 8883
+	help
+	  8883 for the cloud broker (TLS); 1883 for a plain broker on the
+	  local network (with GW_MQTT_TLS off).
+
+config GW_MQTT_TLS
+	bool "MQTT over TLS"
+	default y
+	help
+	  Encrypt the MQTT connection and check the broker's certificate
+	  against the ISRG roots of Let's Encrypt (src/ca_certs.h) and the
+	  host name. Turn off only for a plain broker on the local network.
 
 config GW_MQTT_USER
-	string "MQTT user name (optional)"
+	string "MQTT user name (informational)"
 	default ""
+	help
+	  The gateway always logs in as gw-<12 hex digits of its own Wi-Fi
+	  MAC>, the name the dashboard shows when the MAC is registered. A
+	  different value here only causes a warning at boot.
 
 config GW_MQTT_PASS
-	string "MQTT password (optional)"
+	string "MQTT password"
 	default ""
+	help
+	  The password the Canopy dashboard showed when this gateway's MAC
+	  was registered (+ > Devices).
 
 config GW_LORA_FREQ_HZ
 	int "LoRa channel, Hz (must match the node's config.h)"
