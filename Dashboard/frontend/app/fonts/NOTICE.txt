@@ -1,0 +1,5 @@
+manrope-latin.woff2: the Manrope typeface, latin subset, variable weight, as served by
+Google Fonts. Kept here so the dashboard builds without fetching fonts from Google.
+
+Copyright 2018 The Manrope Project Authors (https://github.com/sharanda/manrope)
+Licensed under the SIL Open Font License, Version 1.1 (https://openfontlicense.org).
