@@ -31,6 +31,23 @@ RENDER = False             # set True for photo-real renders (slow)
 TRUNK_R = 150.0
 TRUNK_CZ = -6.0 - TRUNK_R - 0.2
 
+# ---------------- sound openings for the microphone ----------------
+# U7 (SPH0641LU4H-1) is a bottom-port mic: it hears through a 0.5 mm hole in the board
+# (rev 0.4 NPTH at board 67.851, -39.351 mm), i.e. from the space behind the board, next to
+# the battery's end. Case X/Y of that hole (board origin x 12.192, top edge y -10.923):
+MIC_PORT = (25.66, -8.93)
+MIC_SIDE = 1               # grilles on the side nearest the mic: +1 = right wall (+X) seen from the front
+GRILLE_HOLE_D = 6.0
+SIDE_ROW_DY = 7.0          # side wall: 7 rows over its whole flat part (corners start at |y| = 26)
+SIDE_ROWS_Y = (-21.0, 21.0)
+SIDE_PITCH_Z = 8.0         # holes 8 mm apart along a row; every other row shifted by 4 mm (about 2 mm of wall between holes)
+SIDE_ROWS_Z = (9.0, 29.0)  # hole edges z 6..32: above the base fillet, below the lid lip (z 36)
+SIDE_HOLE_DROP = 1.2       # side holes slope down toward the outside so rain runs out
+LID_COLS_X = (31.5,)       # lid: one row along its right edge, between the logo and the lip (x 35.2)
+LID_ROWS_Y = (-20.0, 20.0) # clear of the screw corners (|y| > 26)
+LID_PITCH = 8.0
+LID_HOLE_DROP = 2.0        # lid holes slope down toward the outside so rain runs out
+
 _log = []
 def log(*a):
     _log.append(' '.join(str(x) for x in a))
@@ -185,6 +202,18 @@ def paint_faces(body, a, keep):
         except Exception:
             pass
 
+def frange(a, b, step):
+    v = a
+    while v <= b + 1e-6:
+        yield v
+        v += step
+
+def staggered(yr, zr):
+    """(y, z) of the side grille holes: rows every SIDE_ROW_DY in y, every other row shifted half a pitch in z."""
+    for i, y in enumerate(frange(yr[0], yr[1], SIDE_ROW_DY)):
+        for z in frange(zr[0] + (SIDE_PITCH_Z / 2 if i % 2 else 0), zr[1], SIDE_PITCH_Z):
+            yield (y, z)
+
 # ---------------- build ----------------
 def build(design):
     comp = design.rootComponent
@@ -223,7 +252,11 @@ def build(design):
         ped_z0 = 1.0                                 # SC-1 pedestal, foam-taped (the board has no mounting holes)
         tools.append(add_temp(comp, box((SC1_C[0], SC1_C[1], (ped_z0 + SC1_PED_TOP) / 2), 38, 17, SC1_PED_TOP - ped_z0), 'sc1_pedestal'))
         combine(comp, b, tools, JOIN)
+        s = MIC_SIDE
         holes = []
+        for (y, z) in staggered(SIDE_ROWS_Y, SIDE_ROWS_Z):   # side grille, rows over the whole wall
+            holes.append(add_temp(comp, cyl((s * (W / 2 - WALL - 0.5), y + 0.5 * SIDE_HOLE_DROP, z), GRILLE_HOLE_D / 2,
+                                            (s * (W / 2 + 0.5), y - 0.5 * SIDE_HOLE_DROP, z)), 'mic_side'))
         for (x, y) in BOSS:
             holes.append(add_temp(comp, cyl((x, y, 12), 1.3, (x, y, D_BASE + 1)), 'h'))
         for (px, py) in [(-26.5, 19), (26.5, 19), (-26.5, -19), (26.5, -19)]:
@@ -257,6 +290,11 @@ def build(design):
             cuts.append(add_temp(comp, cyl((x, y, z1 - 2), 3.2, (x, y, z1 + 1)), 'cb'))
         led = (38.26 - 30.0, PCB_CY + 22.5 - 25.68)
         cuts.append(add_temp(comp, cyl((led[0], led[1], z0 - 4), 1.6, (led[0], led[1], z1 + 1)), 'ledhole'))
+        for k, x in enumerate(LID_COLS_X):            # lid grille: a row along the mic-side edge
+            y0 = LID_ROWS_Y[0] + (LID_PITCH / 2 if k % 2 else 0)
+            for y in frange(y0, LID_ROWS_Y[1], LID_PITCH):
+                cuts.append(add_temp(comp, cyl((MIC_SIDE * x, y + 0.2 * LID_HOLE_DROP, z0 - 0.5), GRILLE_HOLE_D / 2,
+                                               (MIC_SIDE * x, y - 1.2 * LID_HOLE_DROP, z1 + 0.5)), 'mic_lid'))
         combine(comp, b, cuts, CUT)
         paint(b, A['olive']); parts['Lid'] = b
         pipe = add_temp(comp, cyl((led[0], led[1], PCB_Z + PCB_T + 0.9), 1.5, (led[0], led[1], z1)), 'LightPipe')
@@ -286,7 +324,7 @@ def build(design):
         combine(comp, g, [gi] + gh, CUT)
         g = comp.bRepBodies.itemByName('Gasket')
         paint(g, A['black']); parts['Gasket'] = g
-        for s in (-1, 1):
+        for s in (-MIC_SIDE,):                         # the mic side carries the grille instead of a bumper
             bb = add_temp(comp, box((s * (W / 2 + 1.0), 0, 21), 3.2, 44, 12), 'Bumper_' + ('L' if s < 0 else 'R'))
             try:
                 fillet(comp, [e for e in bb.edges], 1.2)
