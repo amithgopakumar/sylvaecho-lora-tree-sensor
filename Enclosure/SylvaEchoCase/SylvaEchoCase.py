@@ -43,10 +43,13 @@ SIDE_ROWS_Y = (-21.0, 21.0)
 SIDE_PITCH_Z = 8.0         # holes 8 mm apart along a row; every other row shifted by 4 mm (about 2 mm of wall between holes)
 SIDE_ROWS_Z = (9.0, 29.0)  # hole edges z 6..32: above the base fillet, below the lid lip (z 36)
 SIDE_HOLE_DROP = 1.2       # side holes slope down toward the outside so rain runs out
-LID_COLS_X = (31.5,)       # lid: one row along its right edge, between the logo and the lip (x 35.2)
-LID_ROWS_Y = (-20.0, 20.0) # clear of the screw corners (|y| > 26)
+LID_COLS_X = (31.5, 24.5, 17.5)  # lid: 3 rows along its right edge, 7 mm apart, staggered like the side wall
+LID_ROW_Y0 = -20.0         # first hole of each row; every other row starts 4 mm higher (clear of the screw corners)
+LID_HOLES_PER_ROW = 6
 LID_PITCH = 8.0
 LID_HOLE_DROP = 2.0        # lid holes slope down toward the outside so rain runs out
+LOGO_H = 7.0               # lid logo text height; it sits left of the lid grille
+LOGO_CX = -10.5
 
 _log = []
 def log(*a):
@@ -290,9 +293,9 @@ def build(design):
             cuts.append(add_temp(comp, cyl((x, y, z1 - 2), 3.2, (x, y, z1 + 1)), 'cb'))
         led = (38.26 - 30.0, PCB_CY + 22.5 - 25.68)
         cuts.append(add_temp(comp, cyl((led[0], led[1], z0 - 4), 1.6, (led[0], led[1], z1 + 1)), 'ledhole'))
-        for k, x in enumerate(LID_COLS_X):            # lid grille: a row along the mic-side edge
-            y0 = LID_ROWS_Y[0] + (LID_PITCH / 2 if k % 2 else 0)
-            for y in frange(y0, LID_ROWS_Y[1], LID_PITCH):
+        for k, x in enumerate(LID_COLS_X):            # lid grille: 3 staggered rows along the mic-side edge
+            y0 = LID_ROW_Y0 + (LID_PITCH / 2 if k % 2 else 0)
+            for y in (y0 + i * LID_PITCH for i in range(LID_HOLES_PER_ROW)):
                 cuts.append(add_temp(comp, cyl((MIC_SIDE * x, y + 0.2 * LID_HOLE_DROP, z0 - 0.5), GRILLE_HOLE_D / 2,
                                                (MIC_SIDE * x, y - 1.2 * LID_HOLE_DROP, z1 + 0.5)), 'mic_lid'))
         combine(comp, b, cuts, CUT)
@@ -301,8 +304,8 @@ def build(design):
         paint(pipe, A['led']); parts['LightPipe'] = pipe
         # logo text, engraved 0.6 mm into the top face (the lid prints top face down)
         sk = comp.sketches.add(xy_plane(comp, z1))
-        ti = sk.sketchTexts.createInput2('SylvaEcho', cm(7.5))
-        ti.setAsMultiLine(adsk.core.Point3D.create(cm(-30), cm(-27), 0), adsk.core.Point3D.create(cm(30), cm(-14), 0),
+        ti = sk.sketchTexts.createInput2('SylvaEcho', cm(LOGO_H))
+        ti.setAsMultiLine(adsk.core.Point3D.create(cm(LOGO_CX - 30), cm(-27), 0), adsk.core.Point3D.create(cm(LOGO_CX + 30), cm(-14), 0),
                           adsk.core.HorizontalAlignments.CenterHorizontalAlignment,
                           adsk.core.VerticalAlignments.MiddleVerticalAlignment, 0)
         st = sk.sketchTexts.add(ti)
