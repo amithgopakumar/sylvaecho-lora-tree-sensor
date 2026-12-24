@@ -1,0 +1,33 @@
+{
+  // Cmd+Shift+B (Ctrl+Shift+B) builds the firmware and uploads it to the XIAO nRF52840.
+  // Uses bench.conf (USB log, a report every minute); remove it for a node in the field.
+  // Needs a Zephyr workspace in ~/zephyrproject and PlatformIO's adafruit-nrfutil.
+  "version": "2.0.0",
+  "options": { "cwd": "${env:HOME}/zephyrproject" },
+  "tasks": [
+    {
+      "label": "Build and upload",
+      "dependsOn": ["Build firmware", "Upload to nRF52840"],
+      "dependsOrder": "sequence",
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "Build firmware",
+      "type": "process",
+      "command": "${env:HOME}/zephyrproject/.venv/bin/west",
+      "args": ["build", "-b", "xiao_ble/nrf52840", "-d", "${env:HOME}/zephyr-builds/node-vscode", "${workspaceFolder}",
+               "--", "-DHW=pcb", "-DEXTRA_CONF_FILE=${workspaceFolder}/bench.conf"],
+      "presentation": { "panel": "shared", "clear": true, "showReuseMessage": false },
+      "problemMatcher": []
+    },
+    {
+      "label": "Upload to nRF52840",
+      "type": "shell",
+      "command": "${env:HOME}/zephyrproject/.venv/bin/python",
+      "args": ["${workspaceFolder}/.vscode/upload.py", "${env:HOME}/zephyr-builds/node-vscode/zephyr/zephyr.hex"],
+      "presentation": { "panel": "shared", "clear": false, "showReuseMessage": false },
+      "problemMatcher": []
+    }
+  ]
+}

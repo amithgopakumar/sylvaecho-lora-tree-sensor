@@ -80,3 +80,22 @@ Status (6 Dec 2026)
     gw-744dbd95b468 over TLS and relayed a full Node_simulator cycle from the XIAO nRF52840 over LoRa:
     12 of 12 reports accepted and signed, 0 rejected.
   - The gateway does not check certificate dates yet (no network time); signatures and the host name are checked.
+
+
+Small server (512 MB), without Docker
+-------------------------------------
+deploy/native/ installs Mosquitto, Caddy and the Canopy server as systemd services
+and serves the dashboard as static files built on your own computer. It needs about
+120 MB of memory. Ubuntu 24.04; open ports 22, 80, 443 and 8883.
+
+  From your computer (in Dashboard/deploy/native):
+    HOST=ubuntu@<server ip> KEY=<ssh key file> sh deploy.sh <domain>
+
+  On the server:
+    sudo grep DASH_PASSWORD /etc/canopy/canopy.env    the dashboard password
+    sudo /opt/canopy/bin/update.sh                    newest server code from GitHub
+    sudo journalctl -u canopy -u mosquitto -u caddy   logs
+    /var/backups/canopy/                              nightly database backups (14 days)
+
+  The deploy key printed at the end of the setup goes into the GitHub repository under
+  Settings > Deploy keys (read-only). Run the deploy again to update the dashboard pages.

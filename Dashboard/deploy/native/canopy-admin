@@ -1,0 +1,6 @@
+#!/bin/sh
+# Run the provisioning tool with the server's settings (as user canopy).
+set -a
+. /etc/canopy/canopy.env
+set +a
+exec /opt/canopy/venv/bin/python -B /opt/canopy/bin/provision.py "$@"

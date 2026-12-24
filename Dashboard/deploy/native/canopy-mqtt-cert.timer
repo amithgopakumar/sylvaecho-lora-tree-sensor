@@ -1,0 +1,9 @@
+[Unit]
+Description=Check for a renewed certificate
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=12h
+
+[Install]
+WantedBy=timers.target

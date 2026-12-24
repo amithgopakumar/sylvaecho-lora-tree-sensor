@@ -1,0 +1,6 @@
+[Unit]
+Description=Load new Canopy broker logins into Mosquitto
+
+[Service]
+Type=oneshot
+ExecStart=/opt/canopy/bin/sync-mqtt-users.sh

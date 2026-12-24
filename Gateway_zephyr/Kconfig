@@ -16,7 +16,7 @@ config GW_MQTT_HOST
 	help
 	  Leave empty to switch MQTT off. MQTT is the gateway's one uplink:
 	  reports go to sylvaecho/gw-<Wi-Fi MAC>/<node>/<type>. For the Canopy
-	  cloud server this is its domain (ai.aegisnex.in), port 8883, TLS.
+	  cloud server this is its domain (such as canopy.example.org), port 8883, TLS.
 
 config GW_MQTT_PORT
 	int "MQTT broker port"

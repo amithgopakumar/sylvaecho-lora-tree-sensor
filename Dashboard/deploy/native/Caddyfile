@@ -1,0 +1,31 @@
+# HTTPS for Canopy: dashboard files, API and live socket on one address.
+{
+	# Let's Encrypt only: the gateway firmware trusts its roots.
+	acme_ca https://acme-v02.api.letsencrypt.org/directory
+}
+
+__SITE__ {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Content-Security-Policy "frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	@api path /api/* /ws
+	handle @api {
+		reverse_proxy 127.0.0.1:8000
+	}
+	handle {
+		root * /srv/canopy/web
+		@hashed path /_next/static/*
+		header @hashed Cache-Control "public, max-age=31536000, immutable"
+		try_files {path} {path}.html /index.html
+		file_server
+	}
+}

@@ -1,0 +1,6 @@
+[Unit]
+Description=Back up the Canopy database
+
+[Service]
+Type=oneshot
+ExecStart=/opt/canopy/bin/backup.sh

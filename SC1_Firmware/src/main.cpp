@@ -78,9 +78,18 @@ struct config {
 #define CONFIG_MAGIC 0x5C01
 static struct config EEMEM ee_config;
 
-/* Rain history: 6 ten-minute bins for the last hour, 360 hourly bins for 15 days. */
+/* Rain history: 6 ten-minute bins for the last hour, 360 hourly bins for 15 days.
+ * On 1 KB parts (ATtiny1606) the hourly bins are 8-bit to leave room for the stack:
+ * each saturates at 255 tips (51 mm in one hour). The last-hour total stays 16-bit. */
+#if RAMSIZE < 2048
+typedef uint8_t rain_hour_t;
+#else
+typedef uint16_t rain_hour_t;
+#endif
+#define RAIN_HOUR_MAX ((rain_hour_t)~0)
+
 static uint16_t rain_10m[6];
-static uint16_t rain_hour[360];
+static rain_hour_t rain_hour[360];
 static uint8_t rain_10m_idx;
 static uint16_t rain_hour_idx;
 static bool rain_alert_sent;
@@ -536,7 +545,9 @@ static void rain_update(uint32_t now)
 	}
 	if (tips) {
 		rain_10m[rain_10m_idx] += tips;
-		rain_hour[rain_hour_idx] += tips;
+		uint32_t hour = (uint32_t)rain_hour[rain_hour_idx] + tips;
+
+		rain_hour[rain_hour_idx] = hour > RAIN_HOUR_MAX ? RAIN_HOUR_MAX : hour;
 		set_status(SC1_ST_RAIN_TIP);
 	}
 
@@ -697,6 +708,17 @@ void loop(void)
 		sample_field();
 		next_field = now + max(rd16(SC1_REG_FIELD_PERIOD), (uint16_t)60);
 	}
+
+#ifdef SC1_HEARTBEAT
+	/* Bench aid: short D2 flash once a second. Costs battery, off by default. */
+	static uint32_t last_beat = 0;
+	if (now != last_beat) {
+		last_beat = now;
+		digitalWrite(P_LED, HIGH);
+		delay(50);
+		digitalWrite(P_LED, LOW);
+	}
+#endif
 
 	/* Stay awake while an I2C transaction may still be in progress. */
 	delay(3);

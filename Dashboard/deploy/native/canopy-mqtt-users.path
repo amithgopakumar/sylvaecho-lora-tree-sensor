@@ -1,0 +1,8 @@
+[Unit]
+Description=Watch the broker logins written by the Canopy server
+
+[Path]
+PathChanged=/var/lib/canopy/mqtt/passwd
+
+[Install]
+WantedBy=multi-user.target
